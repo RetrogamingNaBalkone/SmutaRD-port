@@ -13,3 +13,5 @@
 
 [MIT](LICENSE) относится к новому коду проекта. Оригинальные игры и сторонние
 материалы сохраняют права и условия своих правообладателей.
+
+Музыкальные декодеры miniaudio (David Reid) и stb_vorbis (Sean Barrett и соавторы) взяты из локального проекта Smutabor с указанными там ревизиями и SHA-256. Распространяются с исходными лицензиями. [Ревизии и происхождение](third_party/audio/music.lock.json), [лицензия miniaudio](third_party/audio/LICENSE.miniaudio), [лицензия stb](third_party/audio/LICENSE.stb).

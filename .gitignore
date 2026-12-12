@@ -1,5 +1,7 @@
 # Game distributions are local, immutable research inputs.
 /originals/
+/smuta/
+/rd/
 
 # Build products and local runtime data.
 /build/
