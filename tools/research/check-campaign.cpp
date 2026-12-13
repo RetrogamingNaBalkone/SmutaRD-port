@@ -82,7 +82,7 @@ void remember(const InputFrame &input, const Gameplay &game, const View &view, c
             finalMenu = ui.options(menuTitle(Page::Menu,russianUI(rd)),rows,0);
         }
     }
-    tape.push_back({input,view,std::move(pending),game.exitReached,status(game)});
+    tape.push_back({input,game.renderView(world,view),std::move(pending),game.exitReached,status(game)});
     pending.clear();
 }
 // Wall time stays independent of the fixed simulation clock.
@@ -318,7 +318,7 @@ struct CampaignBackend : Backend {
         if (renderAll || loads == 1 || menu || confirm || cursor % 500 == 0 || marks.count(cursor-1)) {
             std::string image;
             if (!captures.empty() && marks.count(cursor-1)) {
-                image=(captures/(std::to_string(cursor-1)+".bmp")).string();
+                image=(captures/(std::to_string(cursor-1)+".png")).string();
                 std::ofstream(captures/"frames.txt",std::ios::app)
                     <<cursor-1<<" "<<camera.x<<" "<<camera.y<<" "<<camera.z<<" "<<camera.yaw<<" "
                     <<camera.horizon<<" "<<scene.damageFlash<<" "<<marks.at(cursor-1)<<"\n";
@@ -333,7 +333,7 @@ struct CampaignBackend : Backend {
                 probe.hasBlends = false;
                 for (size_t i = probe.spriteStart; i < probe.materials.size(); ++i)
                     probe.materials[i].triangles.clear();
-                real->draw(probe,camera,base+"-world.bmp");
+                real->draw(probe,camera,base+"-world.png");
                 std::ofstream depths(captures/"sprites.txt",std::ios::app);
                 for (const auto &sprite : scene.billboards) {
                     const auto rect = sprite.raster(scene.lighting->indexed);
@@ -345,7 +345,7 @@ struct CampaignBackend : Backend {
                 actors.impacts.clear();
                 addActors(probe,camera,frameHeight,*renderWorld,actors);
                 probe.sortBillboards();
-                real->draw(probe,camera,base+"-actors.bmp");
+                real->draw(probe,camera,base+"-actors.png");
             }
             ++rendered;
         }
@@ -427,12 +427,14 @@ int main(int argc,char **argv) {
         if (testLanguage!="ru" && testLanguage!="en" && testLanguage!="auto") return 2;
         argc-=2;
     }
+    const bool planOnly = argc > 8 && std::string(argv[argc-1]) == "--plan-only";
+    if (planOnly) --argc;
     const bool profile=argc>8 && std::string(argv[argc-1])=="--profile";
     if (profile) --argc;
     renderAll = argc == 9 && std::string(argv[8]) == "--all-frames";
     const bool devicesMode=(argc==9 || argc==10) && (std::string(argv[8])=="--keyboard" || std::string(argv[8])=="--twin");
-    if (argc != 8 && !renderAll && !devicesMode) {
-        std::cerr << "usage: check-campaign smuta-dir rd-dir smuta|rd routes-dir|renderer last-level difficulty campaign-qa [--all-frames|--keyboard|--twin] [device-routes-dir] [--profile] [--language auto|ru|en]\n";
+    if ((planOnly && !devicesMode) || (argc != 8 && !renderAll && !devicesMode)) {
+        std::cerr << "usage: check-campaign smuta-dir rd-dir smuta|rd routes-dir|renderer last-level difficulty campaign-qa [--all-frames|--keyboard|--twin] [device-routes-dir] [--profile|--plan-only] [--language auto|ru|en]\n";
         return 2;
     }
     if (!devicesMode) SDL_setenv("SDL_VIDEODRIVER","dummy",1);
@@ -453,6 +455,10 @@ int main(int argc,char **argv) {
                     throw std::runtime_error("Need a fresh capture directory");
             }
             devices::plan(argv[rd?2:1],rd,std::string(argv[8])=="--twin",last,argc==10?argv[9]:nullptr);
+            if (planOnly) {
+                std::cout << "Planned SDL input through level " << last << " without replay\n";
+                return 0;
+            }
         } else if (routeEntry(7,argv)) return 1;
         Options o;
         o.data = std::filesystem::absolute(argv[7]);
@@ -469,7 +475,7 @@ int main(int argc,char **argv) {
             prefs.language=testLanguage;
             expectedRenderer=prefs.renderer=o.renderer;
             std::filesystem::create_directories(saveFile.parent_path());
-            prefs.save(saveFile.parent_path() / "settings.ini");
+            prefs.save(o.data / "user-data" / "settings.ini");
         }
         o.direct = o.choseRenderer = true;
         if (!profile && !renderAll) coverage.start(o.data);

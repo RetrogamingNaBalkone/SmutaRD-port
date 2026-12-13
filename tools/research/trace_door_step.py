@@ -13,9 +13,9 @@ def compare(rd,u,put,read,call,register,schedule,handle,fly,actor,player,world,
     events=[]
     voice=actor+0x2300
     def record(cpu,addr,size,data):
-        if scenario<15: return
+        if scenario<15 and not closing: return
         arg=read(cpu.reg_read(UC_X86_REG_ESP)+4)
-        if arg==voice:
+        if arg==voice and not closing:
             events.append(1 if addr in (voice+128,0x40a7a4) else 2)
         elif arg in [p+0x300 for p in panels]:
             events.append(3 if addr in (0x40a830,panels[0]+0x500,panels[1]+0x500) else 4)
@@ -50,7 +50,7 @@ def compare(rd,u,put,read,call,register,schedule,handle,fly,actor,player,world,
                 put(panel+0x74+rd,"B",2)
                 put(panel+0x7f+rd,"HH",int(locked),int(closing))
                 put(panel+0x89+rd,"iH",2000,64)
-                if not rd and scenario>=15: put(panel+0x6c,"I",panel+0x300)
+                if not rd and (scenario>=15 or closing): put(panel+0x6c,"I",panel+0x300)
                 if rd:
                     put(panel+0x6d,"I",panel+0x300)
                     put(panel+0x300,"I",panel+0x400)
@@ -88,6 +88,10 @@ def compare(rd,u,put,read,call,register,schedule,handle,fly,actor,player,world,
                     assert ("P" in order)!=locked,order
                 state=[direction,scenario,tick,read(player+pos,"i"),read(player+0x7e+rd,"h"),
                        *[read(p+0x70+rd,"h") for p in panels],int("".join(map(str,events)) or 0)]
+                if closing:
+                    # Flag 16 controls passage, 8 permits hits through the
+                    # panel and 2 marks a boundary in the visibility grid.
+                    state.extend(read(p+0x1b,"H") & 26 for p in panels)
                 if scenario==15 and tick==1: assert state[-1]==31
                 if scenario==16 and tick==1: assert state[-1]==313
                 if scenario==17 and tick==2: assert state[-1]==13

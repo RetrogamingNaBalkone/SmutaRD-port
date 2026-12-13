@@ -10,6 +10,7 @@ void movePlayer(const smutard::World &, View &, float forward, float right, floa
 int updatePlayerFloor(smutard::World &, View &, float seconds, const smutard::Gameplay *, bool stepped = false);
 void updateFloor(smutard::World &, View &, float seconds, const smutard::Gameplay *game = nullptr,
                  bool stepped = false);
+float supportingFloor(const smutard::World &, const View &);
 int standingEye(const smutard::World &, const View &);
 bool floorActionActive(const smutard::World &, const View &);
 void beginSprites(Scene &);

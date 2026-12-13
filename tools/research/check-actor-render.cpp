@@ -42,7 +42,7 @@ static void check(const char *dir, bool rd, int api, const fs::path &root) {
     if (!rd) view={actor.x,actor.y-1.25f,actor.baseZ+.85f,1.570796327f,0};
     beginSprites(scene);
     addDoors(scene,w);
-    renderer->draw(scene,view,file+"-base.bmp");
+    renderer->draw(scene,view,file+"-base.png");
     if (rd) {
         // Enclosed chamber on RD 3. A change of clear colour must be invisible.
         const auto top=scene.ceiling, bottom=scene.floor;
@@ -52,9 +52,9 @@ static void check(const char *dir, bool rd, int api, const fs::path &root) {
             probe.z+=i*.015625f;
             auto path=file+"-seam-"+std::to_string(i);
             scene.ceiling=scene.floor=0xffff00ff;
-            renderer->draw(scene,probe,path+"-a.bmp");
+            renderer->draw(scene,probe,path+"-a.png");
             scene.ceiling=scene.floor=0xff00ff00;
-            renderer->draw(scene,probe,path+"-b.bmp");
+            renderer->draw(scene,probe,path+"-b.png");
         }
         scene.ceiling=top;
         scene.floor=bottom;
@@ -94,12 +94,12 @@ static void check(const char *dir, bool rd, int api, const fs::path &root) {
             if (!scene.hasBlends) throw std::runtime_error("Expected blended sprite");
             auto suffix="-"+std::to_string(frames++);
             if (api) SDL_GL_MakeCurrent(window.get(),mainContext);
-            renderer->draw(scene,view,file+suffix+".bmp");
+            renderer->draw(scene,view,file+suffix+".png");
             // Repeat over black, retaining the actual clip, light and camera.
             beginSprites(isolated);
             addBillboard(isolated,view,height,frame,a.x,a.y,a.baseZ,a.unitsPerPixel,true);
             if (api) SDL_GL_MakeCurrent(second.get(),soloContext);
-            solo->draw(isolated,view,file+suffix+"-solo.bmp");
+            solo->draw(isolated,view,file+suffix+"-solo.png");
             if (!api) {
                 const auto &b=scene.billboards.at(0);
                 const auto &m=scene.materials[b.material];

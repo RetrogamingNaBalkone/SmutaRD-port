@@ -29,7 +29,7 @@ def compare(name, expected):
         frame = line.split()[0]
         prev = None
         for index, suffix in enumerate(("-world", "-actors", "")):
-            sw, gl, es = [read(p/(frame+suffix+".bmp")) for p in paths]
+            sw, gl, es = [read(p/(frame+suffix+".png")) for p in paths]
             assert not ImageChops.difference(gl, es).getbbox(), (name, frame, suffix)
             if prev:
                 mask = ImageChops.lighter(changed(sw, prev[0]), changed(gl, prev[1]))

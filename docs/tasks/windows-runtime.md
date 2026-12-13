@@ -49,7 +49,7 @@ cmake --build build/windows/cmake --parallel 8
 
 ## Интегрированная Windows-сборка с игровыми настройками
 
-Исполняемый файл `build/windows/smutard.exe`, SHA-256 `e84f966d3b5b5f82394532cf8e19fd37a0f67f9a428915c4da7ef7389f0d5d15`. Архив `artifacts/windows/SmutaRD-Windows-x64-prototype.zip`, 1604793 байт, SHA-256 `f29d8a9fc0575a6e10df4e7edb4791419b70b66c89793807bb877da675693d7c`. [Две чистые сборки](A31-windows-build.md) дали одинаковый архив. [После распаковки](A32-package.md) запущены обе игры.
+Исполняемый файл `build/windows/smutard.exe`, SHA-256 `8bbe79c82495a35c3ca05c75612c83457fd14f079e3a0ad8d1e0d9a0eca61991`. Архив `artifacts/windows/SmutaRD-Windows-x64-prototype.zip`, 1642468 байт, SHA-256 `7578c119babc46d7add3148ad65d2ab0adb47d4a23894caef1e8762f0012f3ba`. [Две чистые сборки](A31-windows-build.md) дали одинаковый архив. [После распаковки](A32-package.md) запущены обе игры.
 
 На финальном цикле `py research/experiments/windows-runtime/matrix.py` проверено 123 запуска: 41 вариант карты в software, OpenGL и GLES2. Максимальная средняя абсолютная разница каналов между программным и аппаратным кадром после приведения к 64×48 составила 0,52/255 у «Смуты» и 0,43/255 у RD. [Прохождение первого уровня каждой игры](first-level-routes.md) и [проверка структуры остальных карт](campaign-paths.md) выполнены отдельно. Дополнительный локальный стенд `research/experiments/windows-runtime/additional-routes.cpp` прошёл в симуляции также «Смуту» 5 и RD 7, 9 и 10 из начального состояния соответствующего уровня. Журнал — `research/evidence/windows-runtime/additional-routes.log`. Это отдельные маршруты, а не последовательный прогон кампаний.
 
@@ -598,3 +598,19 @@ cmake --build build/windows/cmake --parallel 8
 ## 12 декабря 2026 года. Каталог сообщений и вычитка переводов
 
 Сборка cmake --build build/windows/cmake --target smutard check-menu check-restart check-campaign --parallel 8. Упаковка py build/windows/pack.py, [проверка ZIP](A32-package.md), [проверка каталога](A24-localization.md). Повторены tools/research/run-menu.ps1 и tools/research/run-restart.ps1, включая 123 события меню, 12 проверок дверей, 6 падений и 18 сценариев перезапуска.
+
+## 12 декабря 2026 года. Карта в обеих играх
+
+Новая сборка содержит [карту обеих игр](automap.md), общий файл привязок включает automap и pad_map. [Проверка комплекта](A32-package.md).
+
+## 13 декабря 2026 года. Вывод программного кадра Windows
+
+При смене меню на уровень создавался новый ускоренный вывод SDL для того же окна. По сообщению пользователя в полноэкранной «Смуте» оставалось меню при работающем звуке. В изолированной среде на прежнем EXE эффект не воспроизведён. На Windows программный рендер возвращён на SDL_GetWindowSurface и SDL_UpdateWindowSurface, отключено ускорение поверхности, после её обновления вызывается DwmFlush из системной библиотеки. Вне Windows сохранён прежний путь. В check-walk-render подтверждены оба режима синхронизации. py tools/research/check-windows-package.py --fullscreen-start проверяет снимки клиентской области через PrintWindow и выборку 80×60 точек при смене экранов. Проверены обе поставки, разрешение рендера 960×720 на рабочем столе 2560×1440. Это не измерение физического вывода монитора.
+
+## 13 декабря 2026 года. Переходы между рендерами
+
+py tools/research/check-windows-package.py --fullscreen-switch на отдельном рабочем столе. Два перехода туда и обратно из меню, ещё один из паузы. Проверены смена HWND, запись рендера, активное окно и фокус Win32. Содержимое клиентской области через PrintWindow проверяется только на программном пути. Проверяются сложность, попытка, игра, пауза, продолжение и карта по Tab с возвратом в игру. На неактивном рабочем столе SDL не получил фокус клавиатуры даже при активном окне Win32. Удержание W проверяется отдельно через [стенд SDL](A33-windows-acceptance.md).
+
+## 13 декабря 2026 года. Повтор после исправления 7-1
+
+Команды cmake --build build/windows/cmake --target smutard check-campaign check-menu --parallel 6, tools/research/run-menu.ps1 и повтор с -Descent, -Automap и -EncounterAudio. Прошли 99 событий, настройки, мышь, пауза, спуск и карта на трёх профилях. Совпали все отсчёты записей первого боя, 307200 стереокадров «Смуты» и 263168 RD. См. [поставку](A32-package.md).

@@ -69,7 +69,7 @@ static void encounter(const char *dir, bool rd, int side, int walk, int ticks, b
             ++scene.overlayRevision;
             scene.damageFlash=g.damageFlash();
             scene.sight=sight.pixels.empty()?nullptr:&sight;
-            renderer->draw(scene,camera,(out/(std::to_string(t)+".bmp")).string());
+            renderer->draw(scene,camera,(out/(std::to_string(t)+".png")).string());
         }
     }
 }

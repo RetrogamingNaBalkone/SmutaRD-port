@@ -279,7 +279,7 @@ std::shared_ptr<ObjectSet> loadObjects(const World &world, Bytes level, bool rd,
             auto flagged = [&](int cx, int cy) {
                 if (cx < 0 || cx >= world.width || cy < 0 || cy >= world.height || cx >= int(rows[cy].size()))
                     return false;
-                return (definitions[static_cast<unsigned char>(rows[cy][cx])].flags & 2) != 0;
+                return (world.cells[(world.height-1-cy)*world.width + cx].sightFlags & 2) != 0;
             };
             out->sightBoundary[y * world.width + x] = flagged(x, row) &&
                 ((flagged(x-1,row) && flagged(x+1,row)) || (flagged(x,row-1) && flagged(x,row+1)));

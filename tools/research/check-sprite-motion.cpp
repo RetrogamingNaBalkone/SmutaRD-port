@@ -18,15 +18,6 @@ struct Pose {
     bool blend;
 };
 
-static std::vector<unsigned char> readRGB(const fs::path &file) {
-    std::unique_ptr<SDL_Surface,decltype(&SDL_FreeSurface)> bmp(SDL_LoadBMP(file.string().c_str()),SDL_FreeSurface);
-    if (!bmp || bmp->w!=width || bmp->h!=height) throw std::runtime_error("Missing or invalid capture");
-    decltype(bmp) rgb(SDL_ConvertSurfaceFormat(bmp.get(),SDL_PIXELFORMAT_RGB24,0),SDL_FreeSurface);
-    if (!rgb || rgb->pitch!=3*width) throw std::runtime_error("Invalid RGB surface");
-    auto p=static_cast<unsigned char *>(rgb->pixels);
-    return {p,p+3*width*height};
-}
-
 static void saveRaster(std::ofstream &out, const Scene &scene, const Pose &pose,
                        const std::vector<unsigned char> &pixels, int level, int difficulty) {
     const auto &b=scene.billboards.at(0);
@@ -113,18 +104,12 @@ static void check(const char *dir, bool rd,const fs::path &out, bool native, boo
             if (!window) throw std::runtime_error(SDL_GetError());
             beginSprites(scene);
             auto renderer=api?opengl(window.get(),scene,api==2):software(window.get(),width,height);
-            const auto file=out/("sprite-"+std::to_string(api)+".bmp");
+            std::vector<unsigned char> pixelsRGB;
+            renderer->captureRGB = &pixelsRGB;
             auto capture=[&](const View &v) {
-                for (int attempt=0;;++attempt) {
-                    try {
-                        renderer->draw(scene,v,file.string());
-                        return readRGB(file);
-                    } catch (const std::runtime_error &error) {
-                        // A file scanner can briefly lock the previous BMP on Windows.
-                        if (attempt>=4 || std::string(error.what()).find("Couldn't open ")!=0) throw;
-                        SDL_Delay(25);
-                    }
-                }
+                renderer->draw(scene,v,{});
+                if (pixelsRGB.size()!=3*width*height) throw std::runtime_error("Invalid RGB frame");
+                return pixelsRGB;
             };
             for (size_t j=0;j<poses.size();++j) {
                 auto p=poses[j];

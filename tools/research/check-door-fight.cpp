@@ -174,7 +174,7 @@ static void fight(const char *dir, bool rd, int api, int side) {
             addDoors(scene,w);
             addActors(scene,view,height,w,g);
             scene.sortBillboards();
-            renderer->draw(scene,view,prefix+name+".bmp");
+            renderer->draw(scene,view,prefix+name+".png");
         };
         draw("-all");
         auto poses=g.cellPoses;

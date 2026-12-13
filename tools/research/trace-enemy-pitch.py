@@ -182,13 +182,35 @@ def run(rd):
     put(player+0x18,'H',1)
     sight_mode=sys.argv[2:3]==["--sight"]
     wake_mode=sys.argv[2:3]==["--wake"]
+    if sys.argv[2:3] == ["--skull"]:
+        lines = subprocess.check_output([sys.argv[1], *sys.argv[3:]], text=True).splitlines()
+        count = 0
+        for line in lines:
+            game, radius, dx, dy, retreat, start, launch, hit = map(int, line.split())
+            if game != rd:
+                continue
+            assert radius == (32000 if rd else 1500)
+            put(actor+pos, 'iii', 10496, 0, 10496)
+            put(actor+0x13c+rd, 'i', radius)
+            def in_range(x):
+                put(player+pos, 'iii', 10496-x, -501, 10496-dy)
+                return bool(call(0x415124 if rd else 0x4231d4, actor))
+            begin = in_range(dx)
+            strike = begin and in_range(769 if retreat else dx)
+            # Original predicate only. The empty test room has no intervening cover.
+            assert (bool(start), bool(launch), bool(hit)) == (begin, strike, strike), line
+            count += 1
+        assert count == 20
+        assert hashlib.sha256(exe.read_bytes()).hexdigest() == digest
+        print(exe.name, count, "skull range cases passed")
+        return 0
     if sys.argv[2:3]==["--pursuit"]:
         from trace_pursuit import compare
         failures=compare(rd,u,put,call,actor,player,moving,terrain,blank,wall,world,pos,sys.argv[1])
         assert hashlib.sha256(exe.read_bytes()).hexdigest()==digest
         return failures
     from trace_actor_frames import VOLLEY_TICKS, compare
-    if len(sys.argv)>2 and sys.argv[2] in ("--actor-frames","--descent","--route-crossing",*VOLLEY_TICKS):
+    if len(sys.argv)>2 and sys.argv[2] in ("--actor-frames","--skull-chase","--descent","--route-crossing",*VOLLEY_TICKS):
         failures=compare(rd,u,put,call,actor,player,moving,terrain,blank,wall,world,pos,sys.argv[1],sys.argv[2])
         assert hashlib.sha256(exe.read_bytes()).hexdigest()==digest
         return failures

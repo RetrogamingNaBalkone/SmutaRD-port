@@ -15,7 +15,7 @@ inline constexpr std::array<Resolution, 6> resolutions{
 struct Preferences {
     std::string renderer = "software";
     int resolution = 3, volume = 100;
-    bool music = true, mouse = true, alwaysRun = false;
+    bool fullscreen = false, music = true, mouse = true, alwaysRun = false;
     std::string language = "auto";
     static Preferences load(const std::filesystem::path &);
     void save(const std::filesystem::path &) const;
@@ -30,7 +30,7 @@ struct KeyAction {
         return binding ? b.*binding : b.weapons.at(slot);
     }
 };
-extern const std::array<KeyAction, 22> actions;
+extern const std::array<KeyAction, 23> actions;
 void saveControls(const std::filesystem::path &, const InputBindings &);
 enum class Page {
     Title,

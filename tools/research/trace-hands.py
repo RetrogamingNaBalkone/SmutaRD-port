@@ -14,7 +14,7 @@ def mapped_image(path,digest):
     return pefile.PE(str(path)).get_memory_mapped_image()
 
 
-def trace(rd, duration=0, request=0, inventory=None, actors=0, full=False, pickup_at=0, action=52, repeat=None, combined=False, delay=0, revive=None):
+def trace(rd, duration=0, request=0, inventory=None, actors=0, full=False, pickup_at=0, action=52, repeat=None, combined=False, delay=0, revive=None, axes=False):
     exe = next(Path("originals").rglob("Rd.EXE" if rd else "SMUTA.EXE"))
     digest = ("caca5b11ae8abedf526412fdf6e4a790aa33ea91bc3b3c0f649fe64989a00f91" if rd else
               "1b7f8e5d010e225139f3a03f3721aff39d5e0b8c1c4ef42106c14002ea6405bb")
@@ -178,6 +178,35 @@ def trace(rd, duration=0, request=0, inventory=None, actors=0, full=False, picku
         for i in range(4):
             put(clip+12+i*10,"HhhI",55,i,-i,clip+128+i*4)
             put(clip+128+i*4,"HH",80,60)
+        if axes:
+            # Use the slot-3 clip timing from the installed levels. Keep the
+            # original hand callback and ammo event, stub world traversal only.
+            count,delay = (6,66) if rd else (7,50)
+            put(clip,"HHHHI",0,count,count,0,clip+12)
+            for i in range(count):
+                put(clip+12+i*10,"HhhI",delay,0,0,clip+128+i*4)
+                put(clip+128+i*4,"HH",80,60)
+            put(first+0xab+rd,"HH",3,count-1)
+            put(player+0xcc+rd,"III",0,0,first)
+            put(player+0x118+rd,"HH",3,3)
+            put(player+0xf6+rd,"H",20)
+            put(player+0x10a+rd,"H",20)
+            spawn=0x411848 if rd else 0x41fc2c
+            u.mem_write(spawn,bytes.fromhex("31c0c3"))
+            launches=[]
+            def record_throw(cpu,address,size,data):
+                launches.append(tick)
+            u.hook_add(UC_HOOK_CODE,record_throw,begin=spawn,end=spawn)
+            call(show,first)
+            for tick in range(100):
+                if tick >= 20:
+                    call(0x413e80 if rd else 0x421c94,first)
+                before=word(player+0x10a+rd)
+                call(schedule)
+                spent=int(bool(launches) and launches[-1]==tick)
+                assert word(player+0x10a+rd)==before-spent
+            assert hashlib.sha256(exe.read_bytes()).hexdigest()==digest
+            return launches
         if repeat:
             at,target,gap=repeat
             third=0x1042000
@@ -451,7 +480,14 @@ if __name__=="__main__":
         print("RD" if rd else "Smuta", "48 transitions, 4 actions, 7 inventory and 20 scheduler scenarios OK")
 
     import subprocess,sys
-    if len(sys.argv)>1 and sys.argv[1]=='--revive':
+    if len(sys.argv)>1 and sys.argv[1]=='--axes':
+        port=subprocess.check_output(sys.argv[2:],text=True).splitlines()
+        assert len(port)==2
+        for rd,label in enumerate(('Smuta','RD')):
+            native=trace(bool(rd),inventory=(0,0,0),axes=True)
+            assert port[rd]==label+' launch ticks: '+' '.join(map(str,native)), (port[rd],native)
+            print(label,'matched original throws',native)
+    elif len(sys.argv)>1 and sys.argv[1]=='--revive':
         port=subprocess.check_output(sys.argv[2:]+['--revive'],text=True).splitlines()
         native=[]
         for rd in (False,True):

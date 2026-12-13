@@ -5,7 +5,7 @@ from PIL import Image, ImageChops
 
 
 def frame(api, tick):
-    with Image.open(root / f"drop-{api}-{tick}.bmp") as image:
+    with Image.open(root / f"drop-{api}-{tick}.png") as image:
         if image.size != (640, 480):
             raise ValueError(image.size)
         return image.convert("RGB")

@@ -73,12 +73,12 @@ static void encounter(const char *dir, bool rd, int api, const fs::path &root) {
                     if (enemy)
                         addBillboard(scene, view, height, frame, cx + dx * offset, cy + dy * offset, d.bottom,
                                      actor->unitsPerPixel);
-                    renderer->draw(scene, view, name + suffix + ".bmp");
+                    renderer->draw(scene, view, name + suffix + ".png");
                 };
                 if (closing) {
                     draw(true, "-closing");
-                    std::ifstream opening(name + "-enemy.bmp", std::ios::binary);
-                    std::ifstream reverse(name + "-closing.bmp", std::ios::binary);
+                    std::ifstream opening(name + "-enemy.png", std::ios::binary);
+                    std::ifstream reverse(name + "-closing.png", std::ios::binary);
                     using Bytes = std::istreambuf_iterator<char>;
                     if (!opening || !reverse || !std::equal(Bytes(opening), Bytes(), Bytes(reverse), Bytes()))
                         throw std::runtime_error("Unequal door images on closing");
@@ -124,7 +124,7 @@ static void encounter(const char *dir, bool rd, int api, const fs::path &root) {
             View eye{midX-std::cos(yaw)*distance/512,midY-std::sin(yaw)*distance/512,
                      d.bottom+501/512.f,yaw};
             const auto file=std::to_string(d.symbol)+"-pair-"+std::to_string(angle)+"-"+
-                            std::to_string(distance)+"-"+std::to_string(api)+".bmp";
+                            std::to_string(distance)+"-"+std::to_string(api)+".png";
             renderer->draw(scene,eye,(root/file).string());
         }
         w.doors.panels={d};
@@ -139,7 +139,7 @@ static void encounter(const char *dir, bool rd, int api, const fs::path &root) {
                 addDoors(scene,w);
                 addBillboard(scene,view,height,frame,cx+dx*.5f,cy+dy*.5f,d.bottom,actor->unitsPerPixel);
                 const auto file=std::to_string(d.symbol)+"-angle-"+std::to_string(angle)+"-"+
-                    std::to_string(distance)+"-"+std::to_string(step)+"-"+std::to_string(api)+".bmp";
+                    std::to_string(distance)+"-"+std::to_string(step)+"-"+std::to_string(api)+".png";
                 renderer->draw(scene,view,(root/file).string());
             }
         }

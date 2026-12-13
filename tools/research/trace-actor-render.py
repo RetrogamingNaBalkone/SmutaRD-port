@@ -68,11 +68,13 @@ def motion_frames(rd, u, put, stack, stop, quad, sprite, source, dest, z, lookup
     return sum(bad.values())
 
 
-def fight_frames(rd,u,put,stack,stop,quad,sprite,source,dest,z,lookup,edges=False):
+def fight_frames(rd,u,put,stack,stop,quad,sprite,source,dest,z,lookup,edges=False,level7=False,base=None):
     import numpy as np
     game = "rd" if rd else "smuta"
-    path = Path("research/evidence/first-fight")/game/"impact-0"
+    path = (base or Path("research/evidence/first-fight")/game)/"impact-0"
     ticks = range(52,70) if rd else (*range(66,83),*range(144,163))
+    if level7:
+        ticks = range(19)
     if edges:
         path = Path("research/evidence/effects/projection")
         ticks = [(order,offset,mask) for order in range(2) for offset in range(2)
@@ -117,7 +119,7 @@ def fight_frames(rd,u,put,stack,stop,quad,sprite,source,dest,z,lookup,edges=Fals
             assert not stream.read(1)
         result=u.mem_read(dest,640*480*(1+rd))
         expected=colors[np.frombuffer(result,dtype="<u2" if rd else "u1").reshape(480,640)]
-        with Image.open(path/f"{image_name}.bmp") as image:
+        with Image.open(path/f"{image_name}.png") as image:
             actual=np.array(image.convert("RGB"))
         yy,xx=np.nonzero(np.any(actual!=expected,axis=2))
         if len(xx):
@@ -130,7 +132,7 @@ def fight_frames(rd,u,put,stack,stop,quad,sprite,source,dest,z,lookup,edges=Fals
     return bad
 
 
-def compare(rd, motion=False, shade=False, fight=False, edges=False):
+def compare(rd, motion=False, shade=False, fight=False, edges=False, level7=False, base=None):
     game = "rd" if rd else "smuta"
     exe=next(Path("originals").rglob("Rd.EXE" if rd else "SMUTA.EXE"))
     digest=("caca5b11ae8abedf526412fdf6e4a790aa33ea91bc3b3c0f649fe64989a00f91" if rd else
@@ -163,8 +165,8 @@ def compare(rd, motion=False, shade=False, fight=False, edges=False):
     for y in range(480):
         put((0x4c2690 if rd else 0x4390f0)+4*y,"I",dest+y*640*(rd+1))
         put((0x4cde78 if rd else 0x4449b8)+4*(y//2),"I",z+(y//2)*640*(1+rd))
-    if fight or edges:
-        errors=fight_frames(rd,u,put,stack,stop,quad,sprite,source,dest,z,lookup,edges)
+    if fight or edges or level7:
+        errors=fight_frames(rd,u,put,stack,stop,quad,sprite,source,dest,z,lookup,edges,level7,base)
         assert hashlib.sha256(exe.read_bytes()).hexdigest()==digest
         return errors
     if motion or shade:
@@ -172,7 +174,7 @@ def compare(rd, motion=False, shade=False, fight=False, edges=False):
         assert hashlib.sha256(exe.read_bytes()).hexdigest()==digest
         return errors
     def capture(api,i):
-        return Image.open(root/f"{game}-{api}-{i}.bmp").convert("RGB")
+        return Image.open(root/f"{game}-{api}-{i}.png").convert("RGB")
     if rd:
         for api in range(3):
             for i in range(-4,5):
@@ -262,6 +264,38 @@ if __name__=="__main__":
     modes.add_argument("--shade",action="store_true")
     modes.add_argument("--fight",action="store_true")
     modes.add_argument("--edges",action="store_true")
+    modes.add_argument("--level7", action="store_true")
+    modes.add_argument("--fresh", action="store_true", help="capture opening fights and level 7, then discard images")
     args=parser.parse_args()
+    if args.level7 or args.fresh:
+        import runpy, shutil, subprocess, uuid
+        verify = runpy.run_path(str(Path(__file__).with_name("compare-first-impact.py")))["compare"]
+        exe = Path("build/windows/check-fight-input.exe")
+        if args.fresh:
+            directory = exe.parent / ("first-fight-" + uuid.uuid4().hex)
+            directory.mkdir()
+            try:
+                for api in range(3):
+                    subprocess.run([exe,exe.parent/"smuta",exe.parent/"rd","--capture",str(api),directory],
+                                   check=True, stdout=subprocess.DEVNULL)
+                for game,ticks in (("smuta",[*range(66,83),*range(144,163)]),("rd",range(52,70))):
+                    base = directory / game
+                    verify(game,ticks,base)
+                    if compare(game=="rd",fight=True,base=base):
+                        raise SystemExit(1)
+            finally:
+                shutil.rmtree(directory)
+        for symbol in (198,211):
+            directory = Path("build/windows") / ("level7-" + uuid.uuid4().hex)
+            directory.mkdir()
+            try:
+                subprocess.run(["build/windows/check-fight-input.exe","build/windows/smuta",
+                                "--level7",str(symbol),directory],check=True)
+                verify("smuta",range(19),directory,level7=True)
+                if compare(False,level7=True,base=directory):
+                    raise SystemExit(1)
+            finally:
+                shutil.rmtree(directory)
+        raise SystemExit(0)
     errors=[compare(rd,args.motion,args.shade,args.fight,args.edges) for rd in (False,True)]
     raise SystemExit(int(any(errors)))

@@ -23,8 +23,14 @@ struct Step { P page; int row; char key; };
 std::vector<Step> steps;
 size_t cursor = 0;
 bool nextFrame = false;
+int fullscreenCalls = 0;
+static int countFullscreen(SDL_Window *, Uint32) {
+    ++fullscreenCalls;
+    return 0;
+}
 int transitions = 0;
 
+bool mapTest=false;
 bool lookTest=false, voiceTest=false;
 bool saveTest=false,saveRussian=false;
 std::filesystem::path pcmPath;
@@ -148,13 +154,14 @@ void exercisePointer(bool rd) {
             {P::Keys,0,'t'},{P::Keys,0,'x'},{P::Keys,0,'e'},{P::Keys,0,'x'},
             {P::Keys,0,'n'},{P::Keys,1,'x'},{P::Keys,1,'^'}});
         // Verify every binding at its screen position as the list scrolls.
-        for (int i=0; i<22; ++i) {
+        const int last = int(smutard::actions.size());
+        for (int i=0; i<last; ++i) {
             steps.push_back({P::Keys,i,'c'});
             steps.push_back({P::Keys,i,'x'});
             steps.push_back({P::Keys,i,'w'});
         }
         steps.insert(steps.end(),{
-            {P::Keys,22,'!'},{P::Keys,22,'k'},{P::Keys,21,'x'},{P::Keys,21,'z'},
+            {P::Keys,last,'!'},{P::Keys,last,'k'},{P::Keys,last-1,'x'},{P::Keys,last-1,'z'},
             {P::Controls,0,'b'}});
     }
     steps.push_back({P::Settings,2,'q'});
@@ -178,7 +185,7 @@ bool pointerEvent(SDL_Event &event, const Step &step, bool rd) {
     event.button.x=step.key=='<' || step.key=='>' ? 304 : 96;
     if (step.key=='c') {
         const int rows=rd ? 10 : 8;
-        const int visible=step.row-std::clamp(step.row-rows/2,0,23-rows);
+        const int visible=step.row-std::clamp(step.row-rows/2,0,int(smutard::actions.size())+1-rows);
         event.button.y=rd ? 89+visible*14 : (79+visible*14)*6/5;
     }
     if (step.key=='t') event.button.y=rd ? 82 : 87;
@@ -361,6 +368,40 @@ int menuEvent(SDL_Event *event, P page, int choice, bool rd, bool capturing,
               Backend &backend, const Scene &scene, View &view,
               smutard::World &world,smutard::Gameplay &game) {
     if (nextFrame) { nextFrame = false; return 0; }
+    if (mapTest) {
+        if (page!=P::Play) throw std::runtime_error("Map paused the game");
+        const int n = int(cursor++);
+        if (n > 0) {
+            const bool expected = n==3 || n==7;
+            const bool opaque = scene.overlay && std::all_of(scene.overlay->pixels.begin(),scene.overlay->pixels.end(),
+                [](unsigned pixel){ return (pixel>>24)==255; });
+            if (opaque!=expected || (expected && scene.sight))
+                throw std::runtime_error("Wrong map state at step "+std::to_string(n));
+            if (n==3) {
+                auto path = captureRoot / ((rd?"rd-":"smuta-")+prefs.renderer+"-map.png");
+                backend.draw(scene,view,path.string());
+            }
+        }
+        *event={};
+        nextFrame=true;
+        if (!n) {
+            event->type=SDL_WINDOWEVENT;
+            event->window.event=SDL_WINDOWEVENT_FOCUS_GAINED;
+            event->window.windowID=SDL_GetWindowID(window);
+        } else if (n==5 || n==6) {
+            event->type=n==5 ? SDL_CONTROLLERBUTTONDOWN : SDL_CONTROLLERBUTTONUP;
+            event->cbutton.button=SDL_CONTROLLER_BUTTON_BACK;
+        } else if (n==8) event->type=SDL_QUIT;
+        else {
+            event->type=n==2 || n==4 ? SDL_KEYUP : SDL_KEYDOWN;
+            event->key.windowID=SDL_GetWindowID(window);
+            const auto code = (n==3 || n==4 || n==7) ? SDL_SCANCODE_ESCAPE :
+                              (prefs.renderer=="software" ? SDL_SCANCODE_TAB : SDL_SCANCODE_F6);
+            event->key.keysym.scancode=code;
+            event->key.keysym.sym=SDL_GetKeyFromScancode(code);
+        }
+        return 1;
+    }
     if (saveTest) {
         if (page==P::AttemptStart) return 0;
         if (page==P::Menu || page==P::Pause) {
@@ -391,7 +432,7 @@ int menuEvent(SDL_Event *event, P page, int choice, bool rd, bool capturing,
             (playTick==43 && (y!=26702 || z!=1289)))
             throw std::runtime_error("Wrong ledge position at "+std::to_string(playTick));
         const auto stem="drop-"+std::to_string(order)+"-"+std::to_string(playTick);
-        backend.draw(scene,view,(captureRoot/(stem+".bmp")).string());
+        backend.draw(scene,game.renderView(world,view),(captureRoot/(stem+".png")).string());
         std::cout << stem << " y " << y << " z " << z << "\n";
     }
     if (encounterTest && (page==P::AttemptStart || page==P::Attempt || page==P::Play))
@@ -462,16 +503,40 @@ int menuEvent(SDL_Event *event, P page, int choice, bool rd, bool capturing,
         if (!scene.overlay || scene.sight || scene.overlay->pixels != expected.pixels || game.health != 100 ||
             game.lives != 6-number || (number == 1 && world.floors.surfaceFrame != (rd?5:2)))
             throw std::runtime_error("Attempt screen mismatch");
-        const auto path=captureRoot/((rd?"rd-":"smuta-")+std::to_string(number)+".bmp");
+        const auto path=captureRoot/((rd?"rd-":"smuta-")+std::to_string(number)+".png");
         backend.draw(scene,view,path.string());
     }
     if (step.key == 'J') {
-        checkSpawnActors(game,rd,false);
-        game.health = 0;
+        static int shortcut = 0;
+        static SDL_Scancode original;
         SDL_Event focus{};
         focus.type=SDL_WINDOWEVENT;
         focus.window.windowID=SDL_GetWindowID(window);
         focus.window.event=SDL_WINDOWEVENT_FOCUS_GAINED;
+        if (shortcut == 0) {
+            original=input.bindings.use;
+            fullscreenCalls=0;
+            input.handle(focus);
+        } else {
+            const auto commands=input.sample(0,backend.height());
+            if (fullscreenCalls!=std::min(shortcut,2) || commands.use!=(shortcut==3))
+                throw std::runtime_error("Fullscreen shortcut conflict "+std::to_string(shortcut));
+        }
+        if (shortcut < 3) {
+            input.bindings.use=shortcut==2 ? SDL_SCANCODE_F11 : SDL_SCANCODE_RETURN;
+            *event={};
+            event->type=SDL_KEYDOWN;
+            event->key.windowID=focus.window.windowID;
+            event->key.keysym.scancode=shortcut==1 ? SDL_SCANCODE_RETURN : SDL_SCANCODE_F11;
+            event->key.keysym.sym=shortcut==1 ? SDLK_RETURN : SDLK_F11;
+            event->key.keysym.mod=shortcut==1 ? KMOD_LALT : KMOD_NONE;
+            ++shortcut;
+            return 1;
+        }
+        shortcut=0;
+        input.bindings.use=original;
+        checkSpawnActors(game,rd,false);
+        game.health = 0;
         input.handle(focus);
         ++cursor;
         return 0;
@@ -499,8 +564,8 @@ int menuEvent(SDL_Event *event, P page, int choice, bool rd, bool capturing,
             const bool hardware = cursor>=hardwareStart;
             if (w!=320 || h!=240 || hardware!=(prefs.renderer!="software"))
                 throw std::runtime_error("Wrong menu video mode");
-            if (step.key=='>' || step.key=='k' || (step.key=='x' && choice==21)) {
-                const auto path=captureRoot/(prefs.renderer+"-"+std::to_string(choice)+".bmp");
+            if (step.key=='>' || step.key=='k' || (step.key=='x' && choice+1==int(smutard::actions.size()))) {
+                const auto path=captureRoot/(prefs.renderer+"-"+std::to_string(choice)+".png");
                 backend.draw(scene,view,path.string());
             }
             *event={};
@@ -514,15 +579,21 @@ int menuEvent(SDL_Event *event, P page, int choice, bool rd, bool capturing,
                 throw std::runtime_error("Hardware renderer did not start");
             ++transitions;
         }
+        if (!pointerTest && page==P::Graphics && choice==3) {
+            const bool full=step.key=='r';
+            if (prefs.fullscreen!=full || smutard::Preferences::load(captureRoot/"user-data/settings.ini").fullscreen!=full)
+                throw std::runtime_error("Display mode not synchronized");
+            backend.draw(scene,view,(captureRoot/(full?"fullscreen.png":"windowed.png")).string());
+        }
         if (!pointerTest && page == P::Graphics && step.key=='b') {
             int w,h;
             SDL_GetWindowSize(window,&w,&h);
             if (prefs.renderer!="software" || prefs.resolution!=2 || w!=800 || h!=600)
                 throw std::runtime_error("Resolution or software renderer did not apply");
         }
-        if (!saveTest && !voiceTest && (page == P::Play || (page==P::Title && cursor+1==steps.size()))) {
+        if (!encounterTest && !pointerTest && !saveTest && !voiceTest && (page == P::Play || page==P::Title)) {
             const auto &b=input.bindings;
-            if (prefs.music || prefs.volume!=(rd ? 80 : 90) || prefs.mouse || !prefs.alwaysRun ||
+            if (prefs.music || prefs.volume!=((page==P::Title ? cursor+1==steps.size() : rd) ? 80 : 90) || prefs.mouse || !prefs.alwaysRun ||
                 prefs.renderer!="software" || prefs.resolution!=2 || b.forward!=SDL_SCANCODE_S ||
                 b.back!=SDL_SCANCODE_W || b.left!=SDL_SCANCODE_SEMICOLON || std::abs(b.mouseSensitivity-1.1f)>.001f)
                 throw std::runtime_error("Settings were lost at step "+std::to_string(cursor));
@@ -553,20 +624,26 @@ int menuEvent(SDL_Event *event, P page, int choice, bool rd, bool capturing,
     return 1;
 }
 void exercise(bool rd) {
-    steps.insert(steps.end(),{
-        {P::Menu,0,'u'},{P::Menu,4,'u'},{P::Menu,3,'a'},
-        {P::Settings,0,'a'},{P::Graphics,0,'a'},{P::Graphics,0,'d'},
-        {P::Graphics,1,'l'},{P::Graphics,1,'u'},{P::Graphics,0,'a'},{P::Graphics,0,'b'},
-        {P::Settings,0,'d'},{P::Settings,1,'a'},{P::Sound,0,'a'},{P::Sound,0,'d'},{P::Sound,1,'l'}});
-    if (rd) steps.push_back({P::Sound,1,'l'});
-    steps.insert(steps.end(),{
-        {P::Sound,1,'b'},{P::Settings,1,'d'},{P::Settings,2,'a'},
-        {P::Controls,0,'a'},{P::Keys,0,'a'},{P::Keys,0,'s'},{P::Keys,0,'d'},{P::Keys,1,'d'},
-        {P::Keys,2,'a'},{P::Keys,2,';'},{P::Keys,2,'b'},
-        {P::Controls,0,'d'},{P::Controls,1,'r'},{P::Controls,1,'d'},{P::Controls,2,'a'},
-        {P::Controls,2,'b'},{P::Settings,2,'d'},{P::Settings,3,'a'},
-        {P::Gameplay,0,'a'},{P::Gameplay,0,'b'},{P::Settings,3,'b'},
-        {P::Menu,3,'d'},{P::Menu,4,'d'},{P::Menu,0,'a'}});
+    if (rd) {
+        // RD must inherit Smuta's keys, graphics and toggles. Change only the volume.
+        steps.insert(steps.end(),{{P::Menu,0,'u'},{P::Menu,4,'u'},{P::Menu,3,'a'},
+            {P::Settings,0,'d'},{P::Settings,1,'a'},{P::Sound,0,'d'},{P::Sound,1,'l'},
+            {P::Sound,1,'b'},{P::Settings,1,'b'}});
+    } else {
+        steps.insert(steps.end(),{
+            {P::Menu,0,'u'},{P::Menu,4,'u'},{P::Menu,3,'a'},
+            {P::Settings,0,'a'},{P::Graphics,0,'a'},{P::Graphics,0,'d'},
+            {P::Graphics,1,'l'},{P::Graphics,1,'u'},{P::Graphics,0,'a'},{P::Graphics,0,'u'},
+            {P::Graphics,4,'u'},{P::Graphics,3,'a'},{P::Graphics,3,'r'},{P::Graphics,3,'b'},
+            {P::Settings,0,'d'},{P::Settings,1,'a'},{P::Sound,0,'a'},{P::Sound,0,'d'},{P::Sound,1,'l'},
+            {P::Sound,1,'b'},{P::Settings,1,'d'},{P::Settings,2,'a'},
+            {P::Controls,0,'a'},{P::Keys,0,'a'},{P::Keys,0,'s'},{P::Keys,0,'d'},{P::Keys,1,'d'},
+            {P::Keys,2,'a'},{P::Keys,2,';'},{P::Keys,2,'b'},
+            {P::Controls,0,'d'},{P::Controls,1,'r'},{P::Controls,1,'d'},{P::Controls,2,'a'},
+            {P::Controls,2,'b'},{P::Settings,2,'d'},{P::Settings,3,'a'},
+            {P::Gameplay,0,'a'},{P::Gameplay,0,'b'},{P::Settings,3,'b'}});
+    }
+    steps.insert(steps.end(),{{P::Menu,3,'d'},{P::Menu,4,'d'},{P::Menu,0,'a'}});
     if (!rd) steps.push_back({P::Difficulty,0,'a'});
     steps.insert(steps.end(),{{P::Attempt,0,'d'},{P::Attempt,0,'a'},{P::Play,0,'J'},{P::Play,0,'K'},
                               {P::Attempt,0,'d'},{P::Attempt,0,'a'}});
@@ -595,11 +672,13 @@ static Uint64 menuClock() {
 #define SDL_GetPerformanceCounter menuClock
 #define main menuAppEntry
 #define SDL_ShowWindow(w) ((void)0)
+#define SDL_SetWindowFullscreen countFullscreen
 #define SDL_PollEvent(e) menuEvent(e,mode,choice,rd,capturing,prefs,input,window.get(),*backend,scene,camera,world,game)
 #include "../../src/main.cpp"
 #undef SDL_PollEvent
 #undef SDL_GetPerformanceCounter
 #undef SDL_ShowWindow
+#undef SDL_SetWindowFullscreen
 #undef main
 
 static void checkCheckpointFormat(const std::filesystem::path &root) {
@@ -629,11 +708,12 @@ int main(int argc,char **argv) {
     encounterTest=encounterAudio || descentTest || (argc==3 && std::string(argv[2])=="--encounter");
     lossTest=argc==3 && std::string(argv[2])=="--loss";
     saveTest=argc==3 && std::string(argv[2])=="--checkpoint";
+    mapTest=argc==3 && std::string(argv[2])=="--map";
     bool video=false;
 #ifdef _WIN32
     video=argc==6 && std::string(argv[2])=="--video";
 #endif
-    if (argc!=2 && !video && !lossTest && !encounterTest && !reload && !pointerTest && !lookTest && !voiceTest && !saveTest) return 2;
+    if (argc!=2 && !mapTest && !video && !lossTest && !encounterTest && !reload && !pointerTest && !lookTest && !voiceTest && !saveTest) return 2;
     SDL_setenv("SDL_AUDIODRIVER",(voiceTest || encounterAudio)?"disk":"dummy",1);
     try {
         Options o;
@@ -641,6 +721,27 @@ int main(int argc,char **argv) {
         captureRoot=o.data;
         if (o.data.filename()!="menu-qa" || (!reload && fs::exists(o.data/"user-data")))
             throw std::runtime_error("Use an isolated fresh menu-qa directory");
+        if (mapTest) {
+            o.direct=o.choseRenderer=true;
+            o.mouse=false;
+            for (bool rd:{false,true}) for (auto renderer:{"software","opengl","gles2"}) {
+                o.game=rd?"rd":"smuta";
+                o.renderer=renderer;
+                o.language=o.renderer=="opengl" ? (rd?"ru":"en") : "auto";
+                smutard::Preferences initial;
+                initial.music=false;
+                initial.resolution=1;
+                initial.save(o.data/"user-data"/"settings.ini");
+                smutard::InputBindings keys;
+                if (o.renderer!="software") keys.automap=SDL_SCANCODE_F6;
+                smutard::saveControls(o.data/"user-data"/"controls.ini",keys);
+                cursor=0;
+                nextFrame=false;
+                if (run(o) || cursor!=9) return 1;
+                std::cout << o.game << " " << renderer << " map passed\n";
+            }
+            return 0;
+        }
         if (saveTest) {
             checkCheckpointFormat(o.data);
             for (bool rd:{false,true}) for (bool ru:{false,true}) {
@@ -652,7 +753,7 @@ int main(int argc,char **argv) {
                 smutard::Preferences initial;
                 initial.music=false;
                 initial.resolution=0;
-                initial.save(root/"settings.ini");
+                initial.save(root.parent_path()/"settings.ini");
                 cursor=0;
                 nextFrame=false;
                 steps={{P::Title,0,'a'},{P::Menu,0,'a'}};
@@ -673,7 +774,7 @@ int main(int argc,char **argv) {
             if ((o.game!="smuta" && o.game!="rd") || (o.renderer!="opengl" && o.renderer!="gles2") ||
                 videoStress::cycles<1 || videoStress::cycles>1000) return 2;
             o.direct=o.choseRenderer=true;
-            videoStress::settings=o.data/"user-data"/o.game/"settings.ini";
+            videoStress::settings=o.data/"user-data"/"settings.ini";
             smutard::Preferences prefs;
             prefs.resolution=2;
             prefs.save(videoStress::settings);
@@ -699,7 +800,7 @@ int main(int argc,char **argv) {
                 smutard::Preferences initial;
                 initial.music=false;
                 initial.resolution=0;
-                initial.save(o.data/"user-data"/o.game/"settings.ini");
+                initial.save(o.data/"user-data"/"settings.ini");
                 attempts=deaths=results=restored=0;
                 continuing=nextFrame=false;
                 if (run(o) || restored!=1 || attempts!=initialLives+1) return 1;
@@ -723,8 +824,8 @@ int main(int argc,char **argv) {
                 smutard::Preferences initial;
                 initial.music=false;
                 initial.resolution=descentTest?1:0;
-                initial.save(o.data/"user-data"/o.game/"settings.ini");
-                std::ofstream(o.data/"user-data"/o.game/"controls.ini")<<"right="<<(order==1?"J":"D")<<"\n";
+                initial.save(o.data/"user-data"/"settings.ini");
+                std::ofstream(o.data/"user-data"/"controls.ini")<<"right="<<(order==1?"J":"D")<<"\n";
                 cursor=waitFrames=attackCount=0;
                 playTick=-1;
                 nextFrame=false;
@@ -745,7 +846,7 @@ int main(int argc,char **argv) {
                 smutard::Preferences initial;
                 initial.music=false;
                 initial.resolution=0;
-                initial.save(o.data/"user-data"/o.game/"settings.ini");
+                initial.save(o.data/"user-data"/"settings.ini");
                 cursor=0;
                 nextFrame=false;
                 steps={{P::Title,0,'a'},{P::Menu,0,'a'}};
@@ -766,7 +867,7 @@ int main(int argc,char **argv) {
                 lookTime=initial==5?1.f:.127f;
                 smutard::Preferences prefs;
                 prefs.resolution=initial;
-                prefs.save(o.data/"user-data"/o.game/"settings.ini");
+                prefs.save(o.data/"user-data"/"settings.ini");
                 cursor=0;
                 nextFrame=false;
                 steps={{P::Play,0,'p'},{P::Pause,0,'d'},{P::Pause,1,'d'},{P::Pause,2,'a'},
@@ -783,7 +884,7 @@ int main(int argc,char **argv) {
             captureRoot=o.data;
             smutard::Preferences initial;
             initial.resolution=0;
-            initial.save(o.data/"user-data"/o.game/"settings.ini");
+            initial.save(o.data/"user-data"/"settings.ini");
             exercisePointer(o.game=="rd");
             if (run(o) || cursor!=steps.size()) return 1;
             std::cout << o.game << " pointer and wheel passed at 320x240\n";
@@ -801,7 +902,7 @@ int main(int argc,char **argv) {
         steps.push_back({P::Title,0,'a'});
         exercise(true);
         steps.push_back({P::Title,0,'q'});
-        if (run(o) || cursor!=steps.size() || transitions!=4) return 1;
+        if (run(o) || cursor!=steps.size() || transitions!=2) return 1;
         std::cout << cursor << " menu events passed\n";
     } catch (const std::exception &e) {
         std::cerr << "Step " << cursor << ": " << e.what() << '\n';

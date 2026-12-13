@@ -11,15 +11,15 @@ def read(path):
         return np.array(image.convert("RGB"))
 
 
-def compare(game, ticks):
-    base = Path("research/evidence/first-fight") / game
+def compare(game, ticks, base=None, level7=False):
+    base = base or Path("research/evidence/first-fight") / game
     counts = []
     for tick in ticks:
-        sprites = [read(base / f"impact-{api}" / f"{tick}-sprites.bmp") for api in range(3)]
+        sprites = [read(base / f"impact-{api}" / f"{tick}-sprites.png") for api in range(3)]
         for api in (1, 2):
             assert np.array_equal(sprites[0],sprites[api]), (game,tick,"sprite depth",api)
         frames = np.array([
-            [read(base / f"impact-{api}" / f"{tick}{suffix}.bmp")
+            [read(base / f"impact-{api}" / f"{tick}{suffix}.png")
              for suffix in ("", "-nohit", "-noactor")]
             for api in range(3)
         ])
@@ -41,7 +41,10 @@ def compare(game, ticks):
             different = (frames[0, layer] != frames[1, layer]).any(axis=2)
             assert not (different & mask).any(), (game, tick, layer, (different & mask).sum())
         impact, actor = covered.sum(axis=(1, 2))
-        if game == "rd":
+        if level7:
+            expect_hit = 2 <= tick < 17
+            expect_actor = tick < 17
+        elif game == "rd":
             expect_hit = 53 <= tick <= 68
             expect_actor = tick <= 66
         else:
@@ -51,14 +54,14 @@ def compare(game, ticks):
         if game == "smuta" and tick == 157:
             # Include both leaves on the right, with their shared edge and
             # the world visible at the bottom of the doorway.
-            background = np.array([read(base / f"impact-{api}" / "157-nopanel.bmp") for api in range(3)])
+            background = np.array([read(base / f"impact-{api}" / "157-nopanel.png") for api in range(3)])
             assert np.array_equal(background[1], background[2])
             panel = (frames[:, 0] != background).any(axis=(0, 3))
             mismatch = (frames[0, 0] != frames[1, 0]).any(axis=2) & panel
             assert panel.sum() > 50000 and not mismatch.any(), mismatch.sum()
             print("Angled panels", mismatch.sum(), "different pixels of", panel.sum())
         counts.append((impact, actor))
-    print(game, len(counts) * 12 + (3 if game == "smuta" else 0), "captures, matching impact and actor pixels",
+    print(game, len(counts) * 12 + (3 if game == "smuta" and not level7 else 0), "captures, matching impact and actor pixels",
           np.sum(counts, axis=0).tolist())
 
 

@@ -142,19 +142,34 @@ class Hardware final : public Backend {
                         int u, int v, int du, int dv, int extend) {
             // In the packed loop V occupies the low word. A carry increments U.
             const bool packed = light.indexed || level == 32;
-            auto high = [&](int x) { return packed ? float(x >> shift) : x / 65536.f; };
-            auto low = [&](int x) { return packed ? float(std::uint16_t(x >> shift)) : x / 65536.f; };
-            SpanVertex start{2.f*(left-mx)/vw-1, 1-2.f*(y+.5f-my)/vh, std::min(inv,4.f),
-                             float(frame.x+left), 0, float(level), -4.f,
-                             {high(u),low(v),sx,sy}, {high(du),low(dv),packed ? size/65536.f : 0.f,0}};
-            auto end = start;
-            end.x = 2.f*(right+1-mx)/vw-1;
-            stream.push_back(start);
-            stream.push_back(end);
-            if (extend) {
-                start.y = end.y = 1-2.f*(y+extend+.5f-my)/vh;
+            auto pack = [shift](int a, int b) {
+                return (std::uint32_t(a >> shift) << 16) | std::uint16_t(b >> shift);
+            };
+            auto uv = pack(u,v);
+            const auto delta = pack(du,dv);
+            // Bound both 16-bit products to the 24-bit float significand.
+            // A negative V increment is near 65536 when packed, so a long
+            // scanline otherwise loses low bits even at shallow angles.
+            const int length = packed ? 256 : right-left+1;
+            for (int x=left; x<=right; x+=length) {
+                const int next = std::min(x+length,right+1);
+                SpanVertex start{2.f*(x-mx)/vw-1, 1-2.f*(y+.5f-my)/vh, std::min(inv,4.f),
+                                 float(frame.x+x), 0, float(level), -4.f,
+                                 {packed ? float(uv>>16) : u/65536.f,
+                                  packed ? float(uv&65535u) : v/65536.f,sx,sy},
+                                 {packed ? float(delta>>16) : du/65536.f,
+                                  packed ? float(delta&65535u) : dv/65536.f,
+                                  packed ? size/65536.f : 0.f,0}};
+                auto end = start;
+                end.x = 2.f*(next-mx)/vw-1;
                 stream.push_back(start);
                 stream.push_back(end);
+                if (extend) {
+                    start.y = end.y = 1-2.f*(y+extend+.5f-my)/vh;
+                    stream.push_back(start);
+                    stream.push_back(end);
+                }
+                uv += delta * length;
             }
         };
         for (auto i : batch.planes)
@@ -356,19 +371,37 @@ void main(){
         // Screen-space columns retain the original projected width as
         // a panel slides. Depth testing remains perspective correct.
         vec2 p=floor(vec2(gl_FragCoord.x-coord.x,panelInfo.z-gl_FragCoord.y));
-        vec4 column=panelStart+floor(panelStep*p.x+vec4(0.0,0.0,0.5,0.0));
+        vec4 bias=vec4(0.0,0.0,0.5,0.0);
+#ifdef LIMITED_PRECISION
+        vec4 column=panelStart+floor(panelStep*p.x+bias);
+#else
+        // Split the Q16 slope before multiplying. For example, 285*159126
+        // rounded to float becomes 692 instead of 691 after shifting.
+        vec4 coarse=floor(panelStep*256.0)/256.0;
+        vec4 base=coarse*p.x;
+        vec4 column=panelStart+floor(base)+floor(fract(base)+(panelStep-coarse)*p.x+bias);
+#endif
         if(p.y<column.x || p.y>column.y || column.x>=column.y) discard;
-        float dv=depthSurface.x/(column.y-column.x);
-#ifndef LIMITED_PRECISION
+        float rowOffset=p.y-column.x;
+#ifdef LIMITED_PRECISION
+        float row=floor(rowOffset*(depthSurface.x/(column.y-column.x))+0.5);
+#else
         // Divide in base 256 so the numerator stays exact. A single
         // float division can round 416*65536/447 up to the next integer.
         float span=column.y-column.x;
         float numerator=depthSurface.x*256.0;
         float high=floor(numerator/span);
-        float low=floor((numerator-high*span)*256.0/span);
-        dv=(high*256.0+low)/65536.0;
+        float remainder=(numerator-high*span)*256.0;
+        float low=floor(remainder/span);
+        // A reciprocal multiply can round an exact quotient down twice
+        // (RD 10, 66 texels over 264 rows). Allow a carry of 256 here.
+        low+=step((low+1.0)*span,remainder)-step(remainder+1.0,low*span);
+        // Keep the product split too. A result just below a half texel
+        // (e.g. 403.4999847) must round down even beyond row 256.
+        float major=rowOffset*high/256.0;
+        float row=floor(major)+floor(fract(major)+rowOffset*low/65536.0+0.5);
 #endif
-        vec2 texel=vec2(column.z,floor((p.y-column.x)*dv+0.5)+coord.y);
+        vec2 texel=vec2(column.z,row+coord.y);
         if(depthSurface.y < -2.5) texel=mod(texel,panelInfo.xy);
         else if(min(texel.x,texel.y)<0.0 || any(greaterThanEqual(texel,panelInfo.xy))) discard;
         sampleUV=(texel+0.5)/panelInfo.xy;
@@ -562,7 +595,8 @@ void main(){
         gl.GenBuffers(1, &overlayBuffer);
         gl.BindBuffer(GL_ARRAY_BUFFER, overlayBuffer);
         gl.BufferData(GL_ARRAY_BUFFER, sizeof(screen), screen, GL_STATIC_DRAW);
-        SDL_GL_SetSwapInterval(1);
+        vsync = SDL_GL_SetSwapInterval(1) == 0 && SDL_GL_GetSwapInterval() == 1;
+        if (!vsync) SDL_Log("VSync unavailable for GL: %s", SDL_GetError());
     }
     int height() const override {
         int w, h;
@@ -713,7 +747,7 @@ void main(){
             gl.Uniform1i(overlayMode, 0);
             gl.Enable(GL_DEPTH_TEST);
         }
-        if (!capture.empty()) {
+        if (!capture.empty() || captureRGB) {
             std::vector<Uint32> pixels(size_t(w) * h);
             gl.ReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
             for (auto &pixel : pixels) pixel |= SDL_SwapLE32(0xff000000u);
@@ -724,7 +758,7 @@ void main(){
                 SDL_CreateRGBSurfaceWithFormatFrom(pixels.data(), w, h, 32, 4 * w, SDL_PIXELFORMAT_RGBA32);
             if (!s)
                 throw std::runtime_error(SDL_GetError());
-            int status = SDL_SaveBMP(s, capture.c_str());
+            int status = saveCapture(s, capture, captureRGB);
             SDL_FreeSurface(s);
             if (status < 0)
                 throw std::runtime_error(SDL_GetError());

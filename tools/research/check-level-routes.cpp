@@ -445,8 +445,12 @@ struct Run {
             float tx = i % world.width + .5f, ty = i / world.width + .5f;
             float tolerance = world.cells[i].terrainType == 12 ? .10f : .005f;
             tolerance=std::max(tolerance,toleranceSDL);
+            const bool inCanal = frameMode && world.objects->raisingDead && world.cells[i].terrainType == 12;
+            // Give the player time to finish a fight at the canal exit as well.
+            const int limit = sampleFrame || finalLedge || crawl ||
+                              (frameMode && world.objects->raisingDead) ? 2000 : 250;
             for (int k = 0;
-                 k < (sampleFrame || finalLedge || crawl ? 2000 : 250) && std::hypot(tx - player.x, ty - player.y) > tolerance; ++k) {
+                 k < limit && std::hypot(tx - player.x, ty - player.y) > tolerance; ++k) {
                 if (frameMode && game.exitReached)
                     return;
                 if (allowDeath && !game.health)
@@ -471,8 +475,7 @@ struct Run {
                 const auto &flow = world.cells[cell(player.x,player.y)];
                 float aimX = tx, aimY = ty;
                 // In RD 10 the current turns at a corner inside the canal.
-                const bool inChannel = sampleFrame && world.objects->raisingDead &&
-                                       flow.terrainType == 12 && world.cells[i].terrainType == 12;
+                const bool inChannel = inCanal && flow.terrainType == 12;
                 if (commitToCrossing && k >= 35 && flow.terrainType == 12 &&
                     (world.cells[i].terrainType != 12 || (inChannel && k >= 100))) {
                     if (flow.action == 100) aimX -= float(flow.value/24)*2/world.cellSide;
@@ -528,8 +531,8 @@ static int entranceWait(bool rd, int difficulty, int level) {
         {0, 0, 3, 7, 40, 100, 3, 17, 30, 11, 22, 5},
     };
     constexpr int device[][12] = {
-        {0, 19, 1, 1, 1, 32, 0, 11, 13, 34, 1}, // Smuta keyboard
-        {0, 4, 0, 7, 1, 0, 13, 7, 7, 34, 45}, // Smuta twin-stick
+        {0, 19, 1, 1, 1, 32, 0, 4, 13, 34, 0}, // Smuta keyboard
+        {0, 4, 0, 7, 1, 3, 13, 3, 7, 5, 5}, // Smuta twin-stick
         {0, 0, 3, 7, 40, 1, 0, 17, 30, 0, 0, 1}, // RD keyboard
         {0, 0, 3, 7, 40, 4, 3, 17, 30, 11, 0, 1}, // RD twin-stick
     };
@@ -548,7 +551,6 @@ Gameplay firstLevel(const char *data, bool rd, int difficulty = 1) {
         run.horizonFrames = lookahead[row][1];
         run.dodgeLimit = retreatLimit[row][1];
         const int wait = entranceWait(rd,difficulty,1);
-        if (smutaPadRoute) run.horizonFrames=5;
         for (int i = 0; i < wait; ++i)
             run.tick(run.player.x, run.player.y);
     }
@@ -625,7 +627,7 @@ Gameplay followRoute(const char *dir, bool rd, int level, int difficulty, const 
                      const Gameplay &previous) {
     Run run(dir, rd, level, difficulty);
     run.allowDeath = true;
-    run.commitToCrossing = frameMode && level >= (rd ? 7 : 5);
+    run.commitToCrossing = frameMode && level >= (rd ? 7 : (sampleFrame ? 5 : 4));
     run.passage = frameMode && !rd && level == 8;
     run.finalLedge = frameMode && !rd && level == 10;
     run.tightPassage = frameMode && !rd && ((level == 6 && difficulty != 3) || level == 10);
@@ -669,15 +671,23 @@ Gameplay followRoute(const char *dir, bool rd, int level, int difficulty, const 
                        : rd      ? (level == 11 ? 7 : 5)
                                  : detours[difficulty - 1][level];
     if (frameMode && !rd) {
-        if (!sampleFrame && difficulty == 1 && level == 4) supplyRadius = 3;
-        if (!sampleFrame && difficulty == 1 && (level == 6 || level == 7)) supplyRadius = 8;
-        if (!sampleFrame && difficulty == 2 && level == 6) supplyRadius = 14;
+        // Normalized input can turn instantly. Keep its supply trips separate
+        // from the keyboard and pad paths around the bridges and portals.
+        constexpr int supplyTrips[3][11] = {
+            {0, 0, 10, 9, 3, 15, 5, 7, 7, 9, 6},
+            {0, 0, 5, 8, 8, 14, 9, 8, 9, 7, 9},
+            {0, 0, 4, 10, 12, 5, 14, 5, 7, 14, 9},
+        };
+        if (!sampleFrame) supplyRadius = supplyTrips[difficulty - 1][level];
         if (smutaPadRoute && level == 6) {
             supplyRadius = 6;
+            // Anticipate damage over the longer approach to the broken bridge.
+            run.horizonFrames = 25;
+        }
+        if (smutaPadRoute && level == 8) {
+            supplyRadius = 13;
             run.horizonFrames = 6;
         }
-        if (smutaPadRoute && level == 8) run.horizonFrames = 6;
-        if (!sampleFrame && difficulty == 1 && level == 8) supplyRadius = 7;
     }
     const bool keyboardPillars=sampleFrame && rd && level==5 && keyboardRoute;
     if (keyboardPillars) supplyRadius=9;
@@ -696,6 +706,8 @@ Gameplay followRoute(const char *dir, bool rd, int level, int difficulty, const 
         run.dodgeLimit=1.6f;
         run.aimScale=.7f;
     }
+    if (sampleFrame && rd && level == 4) supplyRadius = keyboardRoute ? 6 : 5;
+    if (sampleFrame && keyboardRoute && run.firstBridge) supplyRadius = 5;
     bool supplied=false;
     auto gather = [&] {
         const int start = run.cell(run.player.x, run.player.y);
@@ -767,7 +779,7 @@ Gameplay followRoute(const char *dir, bool rd, int level, int difficulty, const 
     if (!route)
         throw std::runtime_error("Missing route " + path.string());
     int resumeAt = -1;
-    int entered, destination, portals = 0;
+    int entered, destination, portals = 0, portalsAtRestart = 0;
     while (route >> entered >> destination) {
         if (routeBranch && run.game.health) routeBranch(run,level,entered);
         if (entered < 0 || entered >= int(run.world.cells.size()) || destination < 0 ||
@@ -800,6 +812,8 @@ Gameplay followRoute(const char *dir, bool rd, int level, int difficulty, const 
             run.acceleration = 0;
             route.clear();
             resumeAt = -1;
+            // The route starts over on respawn. Keep the total for diagnostics.
+            portalsAtRestart = portals;
             route.seekg(0);
             continue;
         }
@@ -998,6 +1012,8 @@ Gameplay followRoute(const char *dir, bool rd, int level, int difficulty, const 
             for(int j=0;j<4 && run.game.health;++j) run.frame({});
         }
         // Pick up the large restorative after crossing the broken bridge.
+        if (smutaPadRoute && run.firstBridge && entered == run.cell(24, 42))
+            run.horizonFrames = 7;
         if (run.firstBridge && entered == run.cell(24, 42) && run.game.health < 80) {
             if (sampleFrame) {
                 const int pause=keyboardRoute?45:23;
@@ -1279,9 +1295,10 @@ Gameplay followRoute(const char *dir, bool rd, int level, int difficulty, const 
                 }
             }
         }
-        if (sampleFrame && !rd && level==4 && entered==run.cell(40,14)) {
+        const bool landing = frameMode && !rd && level == 4 && entered == run.cell(40,14);
+        if (landing) {
             // Clear the landing before crossing the water in one run.
-            const int wait=smutaPadRoute?65:120;
+            const int wait=smutaPadRoute?65:(!sampleFrame && difficulty==3?0:120);
             for(int t=0;t<wait && run.game.health;++t) {
                 run.crossing=true;
                 run.tick(run.player.x,run.player.y);
@@ -1296,7 +1313,7 @@ Gameplay followRoute(const char *dir, bool rd, int level, int difficulty, const 
                 break;
             if (run.holdPosition() && step == 75 && run.game.owned[1] && run.game.ammo[1])
                 run.select(1);
-            run.straight=(smutaPadRoute && run.crawl && run.game.keys==3 && (entered==run.cell(11,47) || entered==run.cell(11,50) || entered==run.cell(13,50))) || pillars || (sampleFrame && !rd && level==4 && entered==run.cell(40,14) && run.player.x<39);
+            run.straight=(smutaPadRoute && run.crawl && run.game.keys==3 && (entered==run.cell(11,47) || entered==run.cell(11,50) || entered==run.cell(13,50))) || pillars || (landing && run.player.x < 39);
             run.crossing = run.straight || nearGap || (run.passage && step >= 75);
             run.tick(x, y);
             run.straight=false;
@@ -1416,8 +1433,10 @@ Gameplay followRoute(const char *dir, bool rd, int level, int difficulty, const 
                 run.game.enemyHealth[n] <= 0)
                 defeated = true;
         }
-        if (!defeated || !(run.game.keys & 2) || portals != 1)
-            throw std::runtime_error("Missing RD final carrier, key or portal");
+        if (!defeated || !(run.game.keys & 2) || portals - portalsAtRestart != 1)
+            throw std::runtime_error("RD final defeated=" + std::to_string(defeated) +
+                                     " keys=" + std::to_string(run.game.keys) +
+                                     " portals this life=" + std::to_string(portals - portalsAtRestart));
     }
     if (!run.game.exitReached || run.game.health <= 0)
         throw std::runtime_error("Route did not reach a live exit");

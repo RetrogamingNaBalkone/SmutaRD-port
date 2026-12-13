@@ -36,6 +36,7 @@ struct Cell {
     float itemBaseZ(float side) const {
         return floor + (terrainType == 12 ? -5000.f : 5.f) / side;
     }
+    unsigned char mapType = 0, mapColor = 0, floorColor = 0;
     int wallTexture = -1, floorTexture = -1, ceilingTexture = -1;
     int lowerTexture = -1, upperTexture = -1;
     // Alternate original Flic frame on faces perpendicular to X.
@@ -68,6 +69,7 @@ struct World {
     int width = 0, height = 0;
     std::vector<Cell> cells; // Indexed by y * width + x. One cell = one world unit.
     std::vector<Texture> textures;
+    std::array<std::uint32_t,256> mapPalette{};
     std::shared_ptr<ObjectSet> objects;
     std::shared_ptr<Frontend> frontend;
     std::shared_ptr<SoundBank> soundBank;

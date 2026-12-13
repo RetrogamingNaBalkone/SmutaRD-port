@@ -35,6 +35,7 @@ struct InputBindings {
     SDL_Scancode lookUp = SDL_SCANCODE_PAGEUP;
     SDL_Scancode lookDown = SDL_SCANCODE_PAGEDOWN;
     SDL_Scancode center = SDL_SCANCODE_HOME;
+    SDL_Scancode automap = SDL_SCANCODE_TAB;
     SDL_Scancode toggleMouse = SDL_SCANCODE_M;
     SDL_Scancode fire = SDL_SCANCODE_LCTRL;
     SDL_Scancode use = SDL_SCANCODE_E;
@@ -42,6 +43,7 @@ struct InputBindings {
     std::array<SDL_Scancode, 9> weapons{SDL_SCANCODE_1, SDL_SCANCODE_2, SDL_SCANCODE_3,
                                         SDL_SCANCODE_4, SDL_SCANCODE_5, SDL_SCANCODE_6,
                                         SDL_SCANCODE_7, SDL_SCANCODE_8, SDL_SCANCODE_9};
+    SDL_GameControllerButton padMap = SDL_CONTROLLER_BUTTON_BACK;
     SDL_GameControllerButton padUse = SDL_CONTROLLER_BUTTON_A;
     SDL_GameControllerButton padRun = SDL_CONTROLLER_BUTTON_LEFTSTICK;
     SDL_GameControllerAxis padFire = SDL_CONTROLLER_AXIS_TRIGGERRIGHT;

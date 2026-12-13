@@ -1,4 +1,6 @@
 ﻿#include "lighting.hpp"
+#include "automap.hpp"
+#include "gameplay.hpp"
 #include "frontend.hpp"
 #include "notices.hpp"
 
@@ -317,7 +319,12 @@ Texture Frontend::options(const std::string &heading, const std::vector<std::str
         if (row == selected) {
             blit(out, cursor, 0, 0, cursor.width, cursor.height, b.x + s, y + s, 11 * s, 12 * s);
         }
-        label(out, hudBits, b.x + 15 * s, y + 3 * s, s, displayText(rows[row], maxChars),
+        auto text = displayText(rows[row], maxChars);
+        // Keep values in one column, leaving long bindings room on the left.
+        const auto split = text.find(L"  ");
+        if (split != std::wstring::npos && text.size() < size_t(maxChars))
+            text.insert(split, maxChars - text.size(), L' ');
+        label(out, hudBits, b.x + 15 * s, y + 3 * s, s, text,
               row == selected ? 0xffffe8b3u : 0xffe6d9c8u);
     }
     if (b.first > 0)
@@ -487,4 +494,146 @@ Texture Frontend::hud(int health, int ammo, int width, int height, std::string_v
     number(ammo, 520, 440);
     return out;
 }
+
+bool Automap::needsRedraw(const World &world, const Gameplay &game) {
+    // The map stays live while the simulation runs. A door can become passable
+    // several frames after it stops blocking sight.
+    for (const auto &door : world.doors.panels) {
+        const bool now = world.doors.states[door.symbol].passable();
+        if (now != passable[door.symbol]) {
+            passable[door.symbol] = now;
+            changed = true;
+        }
+    }
+    const int time = game.elapsedMinutes();
+    if (!changed && minutes == time && kills == game.kills && keys == game.keys &&
+        ammo == game.ammo && capacity == game.capacity && owned == game.owned)
+        return false;
+    changed = false;
+    minutes = time;
+    kills = game.kills;
+    keys = game.keys;
+    ammo = game.ammo;
+    capacity = game.capacity;
+    owned = game.owned;
+    return true;
+}
+
+Texture Automap::draw(const World &world, const Gameplay &game, const View &view, int level) const {
+    const auto &ui = *world.frontend;
+    const bool rd = ui.raisingDead, ru = rd == ui.translated;
+    Texture out;
+    out.width = 640;
+    out.height = 480;
+    out.pixels.assign(640*480, 0xff161616u);
+    auto rect = [&](int x, int y, int w, int h, std::uint32_t color) {
+        const int left = std::clamp(x,0,640), right = std::clamp(x+w,0,640);
+        for (int j = std::max(y,0); j < std::min(y+h,480); ++j)
+            std::fill(out.pixels.begin()+640*j+left, out.pixels.begin()+640*j+right, color);
+    };
+    const auto accent = rd ? 0xffd26c51u : 0xffcbc078u;
+    const auto ink = 0xfff4ead7u, muted = 0xff938c83u;
+    const auto background = rd ? 0xff22262bu : 0xff443529u;
+    const auto keyColor = [](int mask) {
+        return mask == 1 ? 0xffffd551u : mask == 2 ? 0xff75b7ffu : mask == 4 ? 0xff7ed577u : 0xffff994du;
+    };
+    const auto title = (ru ? L"Уровень " : L"Level ") + std::to_wstring(level);
+    label(out,ui.hudBits,12,14,2,title,ink,false);
+    const auto hp = (ru ? L"Здоровье " : L"Health ") + std::to_wstring(game.health);
+    label(out,ui.hudBits,630-16*int(hp.size()),14,2,hp,ink,false);
+    rect(12,452,16,6,keyColor(0));
+    label(out,ui.hudBits,38,448,2,ru ? L"Дверь" : L"Door",muted,false);
+    rect(170,450,12,12,0xff64efe4u);
+    label(out,ui.hudBits,192,448,2,ru ? L"Выход" : L"Exit",muted,false);
+    label(out,ui.hudBits,414,448,2,ru ? L"Esc  Назад" : L"Esc  Back",muted,false);
+    const int step = std::max(1, 384 / std::max(world.width,world.height));
+    const int left = 12, top = 46;
+    rect(left-4,top-4,world.width*step+10,world.height*step+10,accent);
+    rect(left-2,top-2,world.width*step+6,world.height*step+6,background);
+    auto known = [&](int x, int y) {
+        return x >= 0 && y >= 0 && x < world.width && y < world.height &&
+               !explored.empty() && explored[y*world.width+x];
+    };
+    auto mapX = [&](int x) { return left + (world.width-1-x)*step; };
+    auto mapY = [&](int y) { return top + y*step; };
+    // SMUTA 0x4158d8 visits the world in ascending X but draws from right to left.
+    for (int y=0; y<world.height; ++y) for (int x=0; x<world.width; ++x) {
+        if (!known(x,y)) continue;
+        const auto &c = world.cells[y*world.width+x];
+        if (c.mapType == 2) continue;
+        const auto floor = rd ? (c.terrainType == 12 ? 0xff456d81u : 0xff626566u)
+                              : world.mapPalette[c.floorColor];
+        rect(mapX(x),mapY(y),step,step,floor);
+    }
+    for (int y=0; y<world.height; ++y) for (int x=0; x<world.width; ++x) {
+        if (!known(x,y)) continue;
+        const auto &c = world.cells[y*world.width+x];
+        const int u = mapX(x), v = mapY(y);
+        if (c.mapType == 2) {
+            const auto color = rd ? 0xffded8c4u : world.mapPalette[c.mapColor];
+            auto empty = [&](int a, int b) {
+                return known(a,b) && world.cells[b*world.width+a].mapType != 2;
+            };
+            if (empty(x-1,y)) rect(u+step,v,2,step+2,color);
+            if (empty(x+1,y)) rect(u,v,2,step+2,color);
+            if (empty(x,y-1)) rect(u,v,step+2,2,color);
+            if (empty(x,y+1)) rect(u,v+step,step+2,2,color);
+        } else if (world.objects->exits[y*world.width+x]) {
+            rect(u,v,step,step,0xff64efe4u);
+        }
+    }
+    for (const auto &door : world.doors.panels) {
+        if (!known(door.x,door.y) || world.doors.replaced(door.y*world.width+door.x)) continue;
+        const int x = mapX(door.x), y = mapY(door.y);
+        const auto &c = world.cells[door.y*world.width+door.x];
+        const auto color = door.type == 7 ? keyColor(door.mask) :
+                           rd ? 0xffded8c4u : world.mapPalette[c.mapColor];
+        const bool pass = door.type == 7 && world.doors.states[door.symbol].passable();
+        if (door.horizontal || !door.vertical) {
+            rect(x,y+step/2,pass ? 2 : step+2,2,color);
+            if (pass) rect(x+step,y+step/2,2,2,color);
+        } else {
+            rect(x+step/2,y,2,pass ? 2 : step+2,color);
+            if (pass) rect(x+step/2,y+step,2,2,color);
+        }
+    }
+    const int px = mapX(int(view.x))+step/2, py = mapY(int(view.y))+step/2;
+    const float dx = -std::cos(view.yaw), dy = std::sin(view.yaw);
+    for (int y=-9; y<=9; ++y) for (int x=-9; x<=9; ++x) {
+        const float along = x*dx+y*dy, across = std::abs(x*dy-y*dx);
+        if (along >= -5 && along <= 9 && across <= (9-along)*.47f)
+            rect(px+x,py+y,1,1,along >= -3 && across <= (6-along)*.47f ? 0xffffeb62u : 0xff21160bu);
+    }
+
+    auto text = [&](int y, const std::wstring &s, unsigned color) {
+        label(out,ui.hudBits,414,y,2,s,color,false);
+    };
+    auto ratio = [](int a, int b) { return std::to_wstring(a)+L"/"+std::to_wstring(b); };
+    text(44,ru ? L"Время игры" : L"Time",accent);
+    text(66,std::to_wstring(game.elapsedMinutes())+(ru ? L" мин" : L" min"),ink);
+    text(96,ru ? L"Убито врагов" : L"Enemies slain",accent);
+    text(118,ratio(game.kills,world.objects->totalEnemies),ink);
+    text(154,ru ? L"Оружие" : L"Weapons",accent);
+    const wchar_t *names[] = {L"", L"Секира", L"Ружьё", L"Топоры", L"Автомат", L"Посох"};
+    const wchar_t *english[] = {L"", L"Poleaxe", L"Gun", L"Axes", L"Rifle", L"Staff"};
+    for (int i=1; i<=5; ++i) {
+        const int y = 180+24*(i-1);
+        const auto color = game.owned[i] ? ink : muted;
+        text(y,ru ? names[i] : english[i],color);
+        const auto count = game.owned[i] ? ratio(game.ammo[i],game.capacity[i]) : L"-";
+        label(out,ui.hudBits,632-16*int(count.size()),y,2,count,color,false);
+    }
+    text(316,ru ? L"Ключи" : L"Keys",accent);
+    const wchar_t *keys[] = {L"Жёлтый",L"Синий",L"Зелёный"};
+    const wchar_t *keyNames[] = {L"Yellow",L"Blue",L"Green"};
+    for (int i=0; i<3; ++i) {
+        const int y = 344+i*26;
+        const bool owned = game.keys & (1<<i);
+        rect(414,y,16,16,owned ? keyColor(1<<i) : muted);
+        if (!owned) rect(416,y+2,12,12,0xff161616u);
+        label(out,ui.hudBits,442,y,2,ru ? keys[i] : keyNames[i],owned ? ink : muted,false);
+    }
+    return out;
+}
+
 } // namespace smutard

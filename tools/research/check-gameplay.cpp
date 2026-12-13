@@ -11,6 +11,55 @@
 
 using namespace smutard;
 
+static void checkSharedSpawn(const World &level, int symbol, int oldCell, int spawn) {
+    for (int parts : {1,3,7}) {
+        auto world = level;
+        const auto &set = *world.objects;
+        Gameplay game(world);
+        const int n = game.enemyAtCell(spawn);
+        if (!set.initialEnemyAliases.empty() || game.enemyAtCell(oldCell) >= 0 ||
+            set.totalEnemies != 69 || n < 0 || set.items[n].symbol != symbol ||
+            std::count_if(set.items.begin(),set.items.end(),[&](const auto &other) {
+                return other.kind == 9 && other.symbol == symbol;
+            }) != 1)
+            throw std::runtime_error("Wrong enemy placement on Smuta 7-1");
+        const int hp = game.enemyHealth[n];
+        const float floor = world.cells[oldCell].floor;
+        View view{oldCell%64-.5f, oldCell/64+.5f, floor+world.eyeHeight, 0};
+        InputFrame input{};
+        input.keyboardMovement = true;
+        input.forward = 1;
+        game.shots.push_back({view.x+1,view.y,floor+.05f,1,0,0,1,0,false,-1,500});
+        for (int i=0; i<8*parts; ++i)
+            game.playFrame(world,view,input,.055f/parts,480,false);
+        if (game.enemyHealth[n]!=hp || view.x < oldCell%64+.5f)
+            throw std::runtime_error("Invisible obstruction on Smuta 7-1");
+        // A second hit can only score again if another enemy entered the cell.
+        world = level;
+        Gameplay combat(world);
+        const auto &a = set.items[n];
+        if (world.cells.at(spawn-128).solid || world.cells.at(spawn-64).solid)
+            throw std::runtime_error("Blocked view of the level 7 encounter");
+        View observer{a.x,a.y-2,a.baseZ+world.eyeHeight,1.57079633f};
+        int next = -1;
+        for (int tick=0; tick<48; ++tick) {
+            if (tick==32) {
+                next=combat.enemyAtCell(spawn);
+                if (combat.active[n] || combat.kills!=1 ||
+                    (symbol==198 ? next<0 || combat.actors[next].symbol!=203 : next>=0))
+                    throw std::runtime_error("Wrong occupant before the second hit on Smuta 7-1");
+            }
+            if (tick==0 || tick==32)
+                combat.shots.push_back({a.x,a.y,a.baseZ+.05f,1,0,0,1,0,false,-1,500});
+            for (int i=0; i<parts; ++i)
+                combat.playFrame(world,observer,{},.055f/parts,480,false);
+        }
+        if (combat.active[n] || combat.enemyHealth[n] || combat.kills!=1+int(next>=0) ||
+            (next>=0 && (combat.active[next] || combat.enemyHealth[next])))
+            throw std::runtime_error("Wrong death count on Smuta 7-1");
+    }
+}
+
 static bool checkHazard(World &world, int level) {
     const auto &set = *world.objects;
     const auto item = std::find_if(set.items.begin(),set.items.end(),[&](const LevelObject &obj) {
@@ -490,16 +539,8 @@ int main(int argc, char **argv) {
                         repeated = checkRepeatedEncounter(world, n);
                     const auto &set = *world.objects;
                     if (!rd && n == 7 && d == 1) {
-                        if (set.initialEnemyAliases.size() != 2)
-                            throw std::runtime_error("Missing shared enemy cells on Smuta 7-1");
-                        for (auto [cell, index] : set.initialEnemyAliases) {
-                            const auto &a = set.items.at(index);
-                            const bool boyar = a.symbol == 198 && cell == 11*64+28 && a.x == 43.5f && a.y == 20.5f;
-                            const bool shooter = a.symbol == 211 && cell == 19*64+35 && a.x == 21.5f && a.y == 50.5f;
-                            if ((!boyar && !shooter) || std::count_if(set.items.begin(),set.items.end(),
-                                    [&](const auto &other) { return other.kind == 9 && other.symbol == a.symbol; }) != 1)
-                                throw std::runtime_error("Duplicated enemy actor or wrong final spawn");
-                        }
+                        checkSharedSpawn(world,198,11*64+28,20*64+43);
+                        checkSharedSpawn(world,211,19*64+35,50*64+21);
                     }
                     const auto exit = std::find(set.exits.begin(), set.exits.end(), 1);
                     if (set.items.empty() || exit == set.exits.end())

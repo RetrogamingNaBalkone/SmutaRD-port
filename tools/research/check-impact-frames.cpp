@@ -17,24 +17,29 @@ static void printSprite(const ObjectSet &objects,int index,char kind,int first) 
               << fingerprint << std::dec;
 }
 
-static void trace(const char *path, bool rd, bool shortRange, int contact) {
-    auto world = World::load(path,rd);
+static void trace(const char *path, bool rd, int type, int contact, bool actor) {
+    const int level = rd ? 1 : type==9 ? 4 : type==8 ? 10 : 1;
+    auto world = World::load(path,rd,level,1);
     const auto &objects = *world.objects;
-    const int type = shortRange ? 1 : 2;
     const auto &projectile = objects.projectiles[type];
     const int flight = objects.clips.at(projectile.clip).firstFrame;
-    const int hit = objects.clips.at(projectile.wallImpact).firstFrame;
+    const int clip = actor ? projectile.actorImpact : projectile.wallImpact;
+    const int hit = objects.clips.at(clip).firstFrame;
     world.objects->items.clear();
     auto &cell = world.cells.at(2 * world.width + 2);
     cell = {};
     world.doors = {};
     Gameplay game(world);
-    View camera{world.spawnX,world.spawnY,world.eyeHeight,0,0};
+    // Fix the angle at zero, as in the PE trace. The contact is staged
+    // without advancing the projectile out of the selected cell.
+    View camera{2.5f,2.5f,world.eyeHeight,0,0};
+    world.cells.at(2 * world.width + 3) = {};
     game.shots.push_back({2.5f,2.5f,.5f,0,0,0,type});
-    std::cout << (rd ? "rd" : "smuta") << " " << shortRange << " " << contact;
+    std::cout << (rd ? "rd" : "smuta") << " " << type << " " << contact << " " << actor;
     printSprite(objects,game.shots.front().frame(objects,camera),'F',flight);
     for (int tick=0; tick<100; ++tick) {
-        cell.solid = tick >= contact;
+        cell.solid = !actor && tick >= contact;
+        if (actor && tick==contact) game.shots.at(0).hostile=true;
         cell.sightFlags = cell.solid ? 2 : 16;
         game.update(world,camera,{},.05501f);
         if (game.impacts.empty() && game.shots.empty()) {
@@ -42,10 +47,12 @@ static void trace(const char *path, bool rd, bool shortRange, int contact) {
             std::cout << '\n';
             return;
         }
+        if (tick >= contact && (game.impacts.size()!=1 || game.impacts[0].clip!=clip))
+            throw std::runtime_error("Wrong impact clip");
         const int sprite = game.impacts.empty() ? game.shots.front().frame(objects,camera) : game.impacts.front().frame;
         if (sprite >= flight && sprite < flight + objects.clips[projectile.clip].count)
             printSprite(objects,sprite,'F',flight);
-        else if (sprite >= hit && sprite < hit + objects.clips[projectile.wallImpact].count)
+        else if (sprite >= hit && sprite < hit + objects.clips[clip].count)
             printSprite(objects,sprite,'I',hit);
         else throw std::runtime_error("Unexpected impact image");
     }
@@ -116,8 +123,12 @@ int main(int argc,char **argv) {
     if (argc != 3) return 2;
     for (bool rd : {false,true}) {
         checkPosition(argv[rd+1],rd);
-        trace(argv[rd+1],rd,false,0);
-        trace(argv[rd+1],rd,false,4);
-        trace(argv[rd+1],rd,true,0);
+        for(int type=1; type<=9; ++type) {
+            if(!rd && type==7) continue;
+            for(int contact:{0,4}) {
+                if(contact && (type==1 || type==6)) continue;
+                for(bool actor:{false,true}) trace(argv[rd+1],rd,type,contact,actor);
+            }
+        }
     }
 }

@@ -8,7 +8,7 @@ for game in ("smuta", "rd"):
     for angle in (0, 47, 137, 261):
         for api in range(3):
             hidden, visible, far = [
-                Image.open(base / f"{game}-{api}-{angle}-{distance}.bmp").convert("RGB")
+                Image.open(base / f"{game}-{api}-{angle}-{distance}.png").convert("RGB")
                 for distance in (710, 780, 900)
             ]
             box = ImageChops.difference(hidden, visible).getbbox()
@@ -31,7 +31,7 @@ for game in ("smuta", "rd"):
         brightness = []
         for offset in (0, 1, 31, 32, 512, 992):
             sw, gl, es = [
-                Image.open(base / f"{game}-enemy-{api}-{frame}-{offset}.bmp").convert("RGB")
+                Image.open(base / f"{game}-enemy-{api}-{frame}-{offset}.png").convert("RGB")
                 for api in range(3)
             ]
             assert not ImageChops.difference(sw, gl).getbbox(), (game, frame, offset)
@@ -59,7 +59,7 @@ for game in ("smuta", "rd"):
     for offset in (0, 500, -500):
         for layers in range(3):
             sw, gl, es = [
-                Image.open(base / f"{game}-blend-{api}-{offset}-{layers}.bmp").convert("RGB")
+                Image.open(base / f"{game}-blend-{api}-{offset}-{layers}.png").convert("RGB")
                 for api in range(3)
             ]
             if layers:
@@ -74,7 +74,7 @@ for game in ("smuta", "rd"):
 for game in ("smuta", "rd"):
     for api in range(3):
         away, turn, scheduled, again, reference = [
-            Image.open(base / f"{game}-turn-{api}-{step}.bmp").convert("RGB")
+            Image.open(base / f"{game}-turn-{api}-{step}.png").convert("RGB")
             for step in range(5)
         ]
         assert ImageChops.difference(away, reference).getbbox(), (game, api)
@@ -95,7 +95,7 @@ for game, width, height in (("smuta", 320, 200), ("rd", 640, 480)):
             row = b"".join((start + x * width // w).to_bytes(3, "big") for x in range(w))
             expected.paste(Image.frombytes("RGB", (w, 1), row), (0, y))
         for api in range(3):
-            with Image.open(base / f"{game}-hud-{api}-{w}.bmp") as image:
+            with Image.open(base / f"{game}-hud-{api}-{w}.png") as image:
                 difference = ImageChops.difference(image.convert("RGB"), expected).getbbox()
                 assert not difference, (game, w, api, difference)
     print(game, "18 HUD grids match integer sampling")
@@ -104,7 +104,7 @@ for game in ("smuta", "rd"):
     for order in range(2):
         for offset in range(2):
             def edge(api, mask):
-                return Image.open(base / f"{game}-edge-{api}-{order}-{offset}-{mask}.bmp").convert("RGB")
+                return Image.open(base / f"{game}-edge-{api}-{order}-{offset}-{mask}.png").convert("RGB")
             ref = edge(0, -1)
             assert ref.getbbox()
             for mask in range(-1,4):

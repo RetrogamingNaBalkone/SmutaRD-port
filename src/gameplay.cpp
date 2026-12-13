@@ -627,6 +627,19 @@ std::string Gameplay::contactCell(World &world, int pickupCell) {
     return pickupNotice;
 }
 
+// Present the last two collision probes at display cadence. Never feed this
+// position back into movement, visibility tests, sound or the trigger grid.
+View Gameplay::renderView(const World &world, const View &view) const {
+    if (!lastProbe_.valid || !health || world.floors.teleporting()) return view;
+    const double probes = world.floors.playerClock * 3 / 55.;
+    const float t = std::clamp(float(probes - std::floor(probes + 1.e-6)), 0.f, 1.f);
+    auto result = view;
+    result.x = lastProbe_.x + (view.x - lastProbe_.x) * t;
+    result.y = lastProbe_.y + (view.y - lastProbe_.y) * t;
+    result.z = lastProbe_.z + (view.z + lastProbe_.displayOffset - lastProbe_.z) * t;
+    return result;
+}
+
 bool Gameplay::playFrame(World &world, View &camera, InputFrame input, float seconds, int height, bool alwaysRun) {
     beginFrame();
     bool revived = false;
@@ -683,6 +696,7 @@ bool Gameplay::playFrame(World &world, View &camera, InputFrame input, float sec
             if (world.floors.teleporting()) {
                 commands = {};
                 momentum_.acceleration = 0;
+                lastProbe_ = {};
                 updatePlayerFloor(world, camera, dt, this);
                 pickupNotice = contactCell(world,world.floors.pickupCell);
             } else {
@@ -752,7 +766,40 @@ bool Gameplay::playFrame(World &world, View &camera, InputFrame input, float sec
                     const double afterStep = (world.floors.playerClock - (i+1)*55./3.) * .001 + dt;
                     camera.yaw = endYaw + commands.yawRate * float(afterStep);
                     if (end < 3) preview_[i] = {forward*stride,right*stride,camera.yaw,camera.stepPhase};
+                    const float priorZ = camera.z + lastProbe_.displayOffset;
+                    const float priorFloor = supportingFloor(world, camera);
+                    if (!lastProbe_.valid) smoothingStep_ = false;
+                    lastProbe_ = {camera.x, camera.y, priorZ, 0, true};
                     movePlayer(world, camera, forward * stride, right * stride, .055f / 3, this);
+                    // Eye height changes once per 55 ms stride. Spread only that
+                    // small change across its three probes, never a ledge or fall.
+                    if (bob && i < 2 && camera.tickStart) {
+                        const float dz = camera.tickStart->z - camera.z;
+                        if (std::abs(dz * world.cellSide) <= 20.01f)
+                            lastProbe_.displayOffset = dz * float(2 - i) / 3;
+                    }
+                    // Limit eye travel on stairs at the simulation probe rate.
+                    // Keep the actual pose for collisions, aiming and floor events.
+                    const float step = std::abs(supportingFloor(world, camera) - priorFloor);
+                    if (step > 0) smoothingStep_ = step <= .5f;
+                    if (smoothingStep_) {
+                        const float target = camera.z + lastProbe_.displayOffset;
+                        // A run can cover a cell before the walking filter
+                        // catches up with a half-cell stair and the rising bob.
+                        const float travel = std::hypot(camera.x - lastProbe_.x, camera.y - lastProbe_.y);
+                        float limit = 32.f / world.cellSide;
+                        if (travel > 0) {
+                            const float probesPerCell = std::max(1.f, std::floor(1.f / travel));
+                            limit = std::max(limit, .5f / probesPerCell + 20.f / (3.f * world.cellSide));
+                        }
+                        const float delta = target - priorZ;
+                        if (std::abs(delta) <= limit) smoothingStep_ = false;
+                        else {
+                            const auto &cell = world.cells[int(camera.y)*world.width + int(camera.x)];
+                            const float eye = priorZ + std::copysign(limit, delta);
+                            lastProbe_.displayOffset = std::clamp(eye, cell.floor, cell.ceiling) - camera.z;
+                        }
+                    }
                 }
                 camera.yaw = endYaw;
                 camera.walking = bob;
@@ -888,6 +935,7 @@ bool Gameplay::playFrame(World &world, View &camera, InputFrame input, float sec
                 world.floors.playerClock = actorClock_;
             }
         }
+        if (!health || revived || world.floors.teleporting()) lastProbe_ = {};
         usePressed = false;
         remaining -= dt;
     } while (remaining > 0 && !exitReached && lives && !revived);
@@ -1251,22 +1299,50 @@ static int visibilityYaw(const View &view) {
 }
 
 static void traceView(const World &world, const View &view, int yaw,
+                      const std::vector<unsigned char> &doorBoundary,
                       std::vector<int> &order, std::vector<unsigned char> &seen) {
     const auto &objects = *world.objects;
     const int side = objects.cellSide;
-    collectVisibleCells(world.width, world.height, side, objects.traceLength, objects.sightBoundary,
+    collectVisibleCells(world.width, world.height, side, objects.traceLength,
+                        doorBoundary.empty() ? objects.sightBoundary : doorBoundary,
                         int(std::lround(view.x * side)), int(std::lround(view.y * side)), yaw,
                         order, seen);
 }
 
 void Gameplay::updateVisibleCells(const World &world, const View &view) {
     const int yaw = visibilityYaw(view);
-    if (previousX_ == view.x && previousY_ == view.y && previousYaw_ == yaw)
+    if (visibilityRevision_ != world.doors.visibilityRevision) {
+        visibilityRevision_ = world.doors.visibilityRevision;
+        doorBoundary_ = world.objects->sightBoundary;
+        // A ray stops on three adjacent flagged cells. Changing one panel
+        // also changes the two possible endpoints on each axis.
+        const int w = world.width, h = world.height;
+        auto flagged = [&](int x, int y) {
+            if (x < 0 || y < 0 || x >= w || y >= h) return false;
+            const auto &c = world.cells[y*w+x];
+            return (c.sightFlags & 2) && (c.sightDoor < 0 ||
+                (!world.doors.states[c.sightDoor].transparent() && !world.doors.replaced(y*w+x)));
+        };
+        auto refresh = [&](int x, int y) {
+            if (x < 0 || y < 0 || x >= w || y >= h) return;
+            doorBoundary_[y*w+x] = flagged(x,y) && ((flagged(x-1,y) && flagged(x+1,y)) ||
+                                                     (flagged(x,y-1) && flagged(x,y+1)));
+        };
+        for (int i=0; i<w*h; ++i) {
+            if (world.cells[i].sightDoor < 0) continue;
+            const int x=i%w, y=i/w;
+            refresh(x,y);
+            refresh(x-1,y);
+            refresh(x+1,y);
+            refresh(x,y-1);
+            refresh(x,y+1);
+        }
+    } else if (previousX_ == view.x && previousY_ == view.y && previousYaw_ == yaw)
         return;
     previousX_ = view.x;
     previousY_ = view.y;
     previousYaw_ = yaw;
-    traceView(world,view,yaw,visibleOrder_,visibleCells_);
+    traceView(world,view,yaw,doorBoundary_,visibleOrder_,visibleCells_);
 }
 
 // SDL can turn the camera between two 55 ms actor ticks. Keep each visited
@@ -1279,7 +1355,7 @@ const std::vector<Gameplay::CellPose> &Gameplay::posesForView(
         return cellPoses;
     std::vector<int> order;
     std::vector<unsigned char> seen;
-    traceView(world,view,yaw,order,seen);
+    traceView(world,view,yaw,doorBoundary_,order,seen);
     std::vector<int> snapshot(seen.size(),-1);
     for (int i = int(cellPoses.size())-1; i >= 0; --i)
         snapshot[cellPoses[i].cell] = i;

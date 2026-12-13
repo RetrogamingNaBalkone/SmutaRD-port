@@ -46,6 +46,7 @@ struct Doors {
     int cellSide = 512, mapWidth = 64, mapHeight = 64;
     float playerRadius = 0;
     std::vector<Door> panels;
+    unsigned visibilityRevision = 0;
     struct Sensor {
         int x, y, symbol, target;
         std::string sound;

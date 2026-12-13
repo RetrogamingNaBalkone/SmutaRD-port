@@ -97,7 +97,7 @@ static void capture(const char *dir,bool rd,bool jitter,const fs::path &route={}
             else if (tick<(rd?32:44)) in.forward=1;
             step(in,55,55);
             // Follow the live encounter across the 768-unit drop, including
-            // the wake event during descent and the run-out after landing.
+            // the closed door during descent and the run-out after landing.
             if (!rd && (tick==31 || tick==34 || tick==35 || tick==43)) {
                 const int y=tick==31?28070:tick==34?27728:tick==35?27614:26702;
                 const int z=tick==31?2137:tick==34?1632:tick==35?1409:1289;

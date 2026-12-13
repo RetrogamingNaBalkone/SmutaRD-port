@@ -56,7 +56,7 @@ for symbol in (85,36,41):
         for api in (0,1,2):
             for tick in range(13):
                 def read(name):
-                    with Image.open(root/f"{symbol}-{api}-{side}-{tick}-{name}.bmp") as image:
+                    with Image.open(root/f"{symbol}-{api}-{side}-{tick}-{name}.png") as image:
                         return np.array(image.convert("RGB"))
                 base,enemy,clear,empty=map(read,["base","enemy","clear","empty"])
                 visible=np.any(base!=enemy,axis=2)
@@ -77,7 +77,7 @@ for symbol in (85, 36, 41):
             states = []
             for step in (0, 6, 12):
                 for api in (0, 1, 2):
-                    file = root / f"{symbol}-angle-{angle}-{distance}-{step}-{api}.bmp"
+                    file = root / f"{symbol}-angle-{angle}-{distance}-{step}-{api}.png"
                     with Image.open(file) as image:
                         pixels = np.array(image.convert("RGB"))
                     if api == 0:
@@ -95,7 +95,7 @@ for symbol in (85, 36, 41):
     for angle in (-58, -31, 17, 31, 58, 133, 211, 237):
         for distance in (630, 873, 1318):
             for api in (0, 1, 2):
-                file = root / f"{symbol}-pair-{angle}-{distance}-{api}.bmp"
+                file = root / f"{symbol}-pair-{angle}-{distance}-{api}.png"
                 with Image.open(file) as image:
                     pixels = np.array(image.convert("RGB"))
                 if api == 0:

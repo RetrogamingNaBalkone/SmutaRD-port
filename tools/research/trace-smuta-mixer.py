@@ -305,7 +305,8 @@ def compare_entry():
                              [(35,63,b"AMAM.WAV"),(45,62,b"AMAM.WAV")]),attacks
             if game=="smuta":
                 assert [(t,s) for t,s,role,k,n in timeline if role==1]==[
-                    (-8,218),(21,220),(22,253),(34,252)]
+                    (-8,218)]
+                assert [name for t,s,role,k,name in timeline if t==23]==[b'SEKIRA.WAV']
                 assert [t for t,s,role,k,name in timeline if role==0 and k==0]==[23,58,75,92]
                 compare(test)
             else:

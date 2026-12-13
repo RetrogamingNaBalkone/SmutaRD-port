@@ -46,7 +46,7 @@ for game in ('smuta','rd'):
  print(game,seen)
  for mode in range(3):
   def frame(i):
-   return np.array(Image.open(f'build/windows/damage-{game}-{mode}-{i}.bmp').convert("RGB"))
+   return np.array(Image.open(f'build/windows/damage-{game}-{mode}-{i}.png').convert("RGB"))
   before=frame(0)
   assert np.array_equal(before,frame(2))
   if game=='smuta':

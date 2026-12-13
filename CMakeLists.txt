@@ -2,6 +2,7 @@ cmake_minimum_required(VERSION 3.18)
 project(SmutaRD LANGUAGES C CXX)
 find_package(SDL2 2.0.10 REQUIRED CONFIG)
 set(engine_sources
+    src/capture.cpp
     src/preferences.cpp
     src/world.cpp
     src/objects.cpp

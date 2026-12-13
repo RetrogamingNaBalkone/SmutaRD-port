@@ -1,5 +1,6 @@
 // Exercise main.cpp through pause, restart, return to menu and disk continue.
 // All paths are under the disposable data root prepared by run-restart.ps1.
+#include "../../src/automap.hpp"
 #include "../../src/audio.hpp"
 #include "../../src/checkpoint.hpp"
 #include "../../src/input.hpp"

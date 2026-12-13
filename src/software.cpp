@@ -4,6 +4,11 @@
 #include <algorithm>
 #include <cmath>
 #include <stdexcept>
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#endif
 
 namespace {
 constexpr float nearPlane = 0.25f;
@@ -31,6 +36,69 @@ class Software final : public Backend {
     std::vector<float> spriteDepth;
     std::vector<std::uint8_t> indices;
     SDL_Surface *surface;
+#ifdef _WIN32
+    // Keep the window framebuffer alive across menu, level and resolution
+    // changes. Replacing a fullscreen swap chain can leave the last menu
+    // image on screen even while the next level runs.
+    static bool syncDesktop() {
+        using Flush = HRESULT (WINAPI *)();
+        static const auto flush = []() -> Flush {
+            const auto dll = LoadLibraryExW(L"dwmapi.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+            return dll ? reinterpret_cast<Flush>(GetProcAddress(dll, "DwmFlush")) : nullptr;
+        }();
+        return flush && SUCCEEDED(flush());
+    }
+#else
+    bool triedPresenter = false;
+    std::unique_ptr<SDL_Renderer, decltype(&SDL_DestroyRenderer)> presenter{nullptr, SDL_DestroyRenderer};
+    std::unique_ptr<SDL_Texture, decltype(&SDL_DestroyTexture)> frame{nullptr, SDL_DestroyTexture};
+
+#endif
+    void present() {
+#ifndef _WIN32
+        // On resize the previous backend owns this window until our first draw.
+        // Only presentation uses SDL's accelerated path. Rasterization stays on CPU.
+        if (!triedPresenter && SDL_strcmp(SDL_GetCurrentVideoDriver(), "dummy") != 0) {
+            triedPresenter = true;
+            presenter.reset(SDL_CreateRenderer(window, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC));
+            if (presenter)
+                frame.reset(SDL_CreateTexture(presenter.get(), SDL_PIXELFORMAT_ARGB8888,
+                                              SDL_TEXTUREACCESS_STREAMING, w, h));
+            SDL_RendererInfo info{};
+            if (frame && SDL_GetRendererInfo(presenter.get(), &info) == 0 &&
+                (info.flags & SDL_RENDERER_PRESENTVSYNC)) {
+                vsync = true;
+                SDL_SetTextureBlendMode(frame.get(), SDL_BLENDMODE_NONE);
+            } else {
+                frame.reset();
+                presenter.reset();
+                SDL_Log("No accelerated VSync presenter, using window surface");
+            }
+        }
+        if (vsync) {
+            auto *r = presenter.get();
+            int width, height;
+            if (SDL_GetRendererOutputSize(r, &width, &height) < 0 ||
+                SDL_UpdateTexture(frame.get(), nullptr, color.data(), w * 4) < 0 || SDL_RenderClear(r) < 0)
+                throw std::runtime_error(SDL_GetError());
+            auto rect = gameViewport(width, height);
+            if (SDL_RenderCopy(r, frame.get(), nullptr, &rect) < 0)
+                throw std::runtime_error(SDL_GetError());
+            SDL_RenderPresent(r);
+            return;
+        }
+#endif
+        SDL_Surface *target = SDL_GetWindowSurface(window);
+        if (!target)
+            throw std::runtime_error(SDL_GetError());
+        auto rect = gameViewport(target->w, target->h);
+        SDL_FillRect(target, nullptr, 0);
+        if (SDL_BlitScaled(surface, nullptr, target, &rect) < 0 || SDL_UpdateWindowSurface(window) < 0)
+            throw std::runtime_error(SDL_GetError());
+#ifdef _WIN32
+        vsync = SDL_strcmp(SDL_GetCurrentVideoDriver(), "windows") == 0 && syncDesktop();
+#endif
+    }
     std::vector<int> overlayColumns;
     int overlayWidth = 0;
     int marginX = 0, marginY = 0;
@@ -50,7 +118,10 @@ class Software final : public Backend {
             const bool packed = light.indexed || level == 32;
             for (int x = left; x <= right; ++x, uv += delta, u += du, v += dv) {
                 const int dest = y * w + x;
-                if (inv <= depth[dest])
+                const int end = dest + w * extend;
+                const bool visible = inv > depth[dest];
+                const bool border = extend && inv > depth[end];
+                if (!visible && !border)
                     continue;
                 const int tx = packed ? int(uv >> (32 - shift)) : u >> 16;
                 const int ty = packed ? int(uv >> (16 - shift)) : v >> 16;
@@ -59,21 +130,17 @@ class Software final : public Backend {
                 if (!(pixel >> 24))
                     continue;
                 const auto index = light.indexed ? m.indices[src] : 0;
-                color[dest] = light.shade(pixel, index, level);
-                if (!indices.empty())
-                    indices[dest] = light.shadeIndices[level * 256 + index];
-                depth[dest] = inv;
-                // The last projected edge lies on the viewport boundary.
-                // Extend the last visible sample over a one-row rounding gap.
-                if (extend) {
-                    const int end = dest + w * extend;
-                    if (inv > depth[end]) {
-                        color[end] = color[dest];
-                        depth[end] = inv;
-                        if (!indices.empty())
-                            indices[end] = indices[dest];
-                    }
-                }
+                // A wall may cover the source row but leave the one-pixel
+                // viewport extension exposed. Depth-test both independently.
+                const auto shaded = light.shade(pixel, index, level);
+                auto write = [&](int at) {
+                    color[at] = shaded;
+                    depth[at] = inv;
+                    if (!indices.empty())
+                        indices[at] = light.shadeIndices[level * 256 + index];
+                };
+                if (visible) write(dest);
+                if (border) write(end);
             }
         });
     }
@@ -96,10 +163,11 @@ class Software final : public Backend {
             const int tx = panel ? u : (u + m.width) % m.width;
             const int z = a.z + int((dz * j) >> 16);
             const int level = light.level(float(z) / units);
-            // Multiplying and dividing by different span lengths at the same
-            // corner can turn equal depths into different floating point values.
-            const float inv = (j == 0 || j == span)
-                ? float(units) / (j == 0 ? a.z : b.z)
+            // Adjacent faces can overlap by two columns. Interpolating a
+            // constant depth perturbs the penultimate column by one ULP
+            // and lets the next face replace it despite being coplanar.
+            const float inv = (a.z == b.z || j == 0 || j == span)
+                ? float(units) / (j == span ? b.z : a.z)
                 : (float(units) / a.z * (span - j) + float(units) / b.z * j) / span;
             const Wide dv = Wide(lastV) * 65536 / (bottom - top);
             const int end = std::min(h - marginY - 1, bottom);
@@ -211,6 +279,9 @@ class Software final : public Backend {
   public:
     Software(SDL_Window *win, int width, int height)
         : window(win), w(gameViewport(width, height).w), h(gameViewport(width, height).h) {
+#ifdef _WIN32
+        SDL_SetHint(SDL_HINT_FRAMEBUFFER_ACCELERATION, "0");
+#endif
         surface = SDL_CreateRGBSurfaceWithFormatFrom(color.data(), w, h, 32, w * 4, SDL_PIXELFORMAT_ARGB8888);
         if (!surface)
             throw std::runtime_error(SDL_GetError());
@@ -328,14 +399,8 @@ class Software final : public Backend {
                         color[y * w + x] = 0xffc60000u;
             }
         }
-        SDL_Surface *target = SDL_GetWindowSurface(window);
-        if (!target)
-            throw std::runtime_error(SDL_GetError());
-        auto rect = gameViewport(target->w, target->h);
-        SDL_FillRect(target, nullptr, 0);
-        if (SDL_BlitScaled(surface, nullptr, target, &rect) < 0 || SDL_UpdateWindowSurface(window) < 0)
-            throw std::runtime_error(SDL_GetError());
-        if (!capture.empty() && SDL_SaveBMP(surface, capture.c_str()) < 0)
+        present();
+        if ((!capture.empty() || captureRGB) && saveCapture(surface, capture, captureRGB) < 0)
             throw std::runtime_error(SDL_GetError());
     }
 };

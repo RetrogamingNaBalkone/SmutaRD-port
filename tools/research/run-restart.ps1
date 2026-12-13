@@ -1,3 +1,4 @@
+param([switch]$KeepResults)
 $ErrorActionPreference = 'Stop'
 function New-RestartTestRoot {
     $root = Join-Path 'build/windows/restart-runs' ([guid]::NewGuid().ToString('N') + '/restart-qa')
@@ -9,6 +10,17 @@ function New-RestartTestRoot {
     Write-Host "Restart test in $root"
     return $root
 }
-$root = New-RestartTestRoot
-& build/windows/check-restart.exe $root
-exit $LASTEXITCODE
+try {
+    $root = New-RestartTestRoot
+    & build/windows/check-restart.exe $root | Out-Host
+    exit $LASTEXITCODE
+} finally {
+    if (!$KeepResults) {
+        foreach ($directory in (Split-Path -Parent $root)) {
+            if ($directory -and (Test-Path -LiteralPath $directory -PathType Container)) {
+                py "$PSScriptRoot/clean-test-run.py" $directory
+                if ($LASTEXITCODE) { throw "Cannot clean $directory" }
+            }
+        }
+    }
+}

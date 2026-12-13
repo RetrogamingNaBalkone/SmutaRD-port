@@ -152,11 +152,11 @@ void Input::readBindings(const std::filesystem::path &file) {
             if (code == SDL_SCANCODE_UNKNOWN)
                 throw invalid();
             key->key(options) = code;
-        } else if (name == "pad_use" || name == "pad_run") {
+        } else if (name == "pad_use" || name == "pad_run" || name == "pad_map") {
             auto button = SDL_GameControllerGetButtonFromString(value.c_str());
             if (button == SDL_CONTROLLER_BUTTON_INVALID)
                 throw invalid();
-            (name == "pad_use" ? options.padUse : options.padRun) = button;
+            (name == "pad_use" ? options.padUse : name == "pad_map" ? options.padMap : options.padRun) = button;
         } else if (name == "pad_fire") {
             auto axis = SDL_GameControllerGetAxisFromString(value.c_str());
             if (axis != SDL_CONTROLLER_AXIS_TRIGGERLEFT && axis != SDL_CONTROLLER_AXIS_TRIGGERRIGHT)

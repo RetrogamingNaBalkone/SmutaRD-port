@@ -101,7 +101,7 @@ struct ResultCapture : Backend {
             const auto name = (rd ? std::string("rd") : "smuta") + "-" + lang +
                 (finalLevel ? "-final" : "-stats") + (s.damageFlash ? "-hit" : "");
             if (s.damageFlash || exitHealth == 100)
-                capture = (evidence / (name + ".bmp")).string();
+                capture = (evidence / (name + ".png")).string();
         }
         real->draw(s,v,capture);
         // The first 50 ms frame precedes the 55 ms floor callback.
@@ -192,7 +192,7 @@ int main(int argc,char **argv) {
                 world.frontend->setLanguage(lang);
                 if (!final && world.objects->totalEnemies != (rd ? 69 : 32))
                     throw std::runtime_error("Incorrect first-level enemy total");
-                const auto prefs = smutard::Preferences::load(o.data/"user-data"/o.game/"settings.ini");
+                const auto prefs = smutard::Preferences::load(o.data/"user-data"/"settings.ini");
                 const auto size = smutard::resolutions.at(prefs.resolution);
                 nextScreen = world.frontend->hud(rd ? 100 : hp,0,rd ? 640 : size.w,rd ? 480 : size.h,
                                                  !rd && hp == 0 ? "Press Use to continue" : "");

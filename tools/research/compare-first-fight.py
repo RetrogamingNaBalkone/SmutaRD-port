@@ -43,7 +43,7 @@ def compare(folder, run, movement=False):
             # then the preceding frame to diagnose display lag.
             original=rgb(folder/f"{int(fields[0]):03}.png")
             def mismatch(t):
-                port=rgb(folder.parent/run/f"{t}.bmp")
+                port=rgb(folder.parent/run/f"{t}.png")
                 return float(np.any(port!=original,axis=2).mean())
             differences.append((int(fields[0]),tick,mismatch(tick),mismatch(tick-1)))
         if sample[3]!=previous:

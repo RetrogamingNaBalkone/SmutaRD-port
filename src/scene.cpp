@@ -110,7 +110,7 @@ int standingEye(const smutard::World &w, const View &v) {
            v.bobHeight();
 }
 
-static float supportingFloor(const smutard::World &w, const View &v) {
+float supportingFloor(const smutard::World &w, const View &v) {
     return smutard::supportHeight(v.x, v.y, 170.f / w.cellSide, [&](float x, float y) {
         const int col = std::clamp(int(x), 0, w.width - 1);
         const int row = std::clamp(int(y), 0, w.height - 1);

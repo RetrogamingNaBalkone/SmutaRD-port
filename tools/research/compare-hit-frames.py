@@ -32,7 +32,7 @@ def attack_cycle(native, port):
         port_poses.append(pose)
         if flash:
             ticks.append(tick)
-        samples.setdefault((pose, flash), []).append(read(port / f"{tick}.bmp")[95:600:3, :300:3].copy())
+        samples.setdefault((pose, flash), []).append(read(port / f"{tick}.png")[95:600:3, :300:3].copy())
     assert ticks == [82, 99]
     # Keep only pixels stable across repetitions of a pose, excluding the moving hand.
     # Require variation between unflashed poses, not just a change of palette.
@@ -77,7 +77,7 @@ def smuta():
     for frame, tick in [(104, 82), (124, 99)]:
         for delta in (-1, 0, 1):
             a = read(native / f"{frame+delta:03}.png")
-            b = read(port / f"{tick+delta}.bmp")
+            b = read(port / f"{tick+delta}.png")
             for image in (a, b):
                 colors = np.unique(packed(image))
                 assert np.isin(colors, red if not delta else normal).all(), (frame, delta)
@@ -107,7 +107,7 @@ def rd():
     for frame, tick in pairs:
         for delta in (-1, 0, 1):
             a = read(native / f"{frame+delta:03}.png")
-            b = read(port / f"{tick+delta}.bmp")
+            b = read(port / f"{tick+delta}.png")
             # Two consecutive screen grabs captured the second native flash.
             for image, active in [(a, not delta or frame+delta == 73), (b, not delta)]:
                 assert bool(np.all(image[grid] == [198, 0, 0])) == active

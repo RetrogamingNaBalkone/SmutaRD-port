@@ -8,6 +8,41 @@
 
 namespace smutard {
 struct CampaignCoverage {
+    // Exercise every group in one world. No player or AI moves between
+    // calls. End each death animation explicitly to isolate scorekeeping.
+    static void score(World map,int level,int difficulty,bool reverse,bool early) {
+        Gameplay g(map);
+        auto view=spawnView(map);
+        auto finish=[&] {
+            for(size_t i=0;i<map.objects->items.size();++i) {
+                if(!g.active[i] || g.actors[i].kind!=9) continue;
+                const int clip=g.actors[i].deathClip;
+                auto &state=g.enemyState_[i];
+                g.enemyHealth[i]=0;
+                state.dying=true;
+                if(clip>=0) state.deathCursor=map.objects->clips.at(clip).framesPerDirection-1;
+                g.finishDeath(map,view,i);
+            }
+        };
+        if(early) finish();
+        for(size_t i=0;i<map.cells.size();++i) {
+            const auto &c=map.cells[reverse?map.cells.size()-1-i:i];
+            if(c.terrainType!=13) continue;
+            g.activateGroup(map,c.symbol,-1);
+            if(early) finish();
+        }
+        finish();
+        const int score=g.kills;
+        for(auto &c:map.cells) if(c.terrainType==13) g.activateGroup(map,c.symbol,-1);
+        finish();
+        const bool rd=map.objects->raisingDead;
+        if(score!=map.objects->totalEnemies || score!=g.kills)
+            throw std::runtime_error("Score mismatch "+std::to_string(rd)+" "+std::to_string(level)+
+                "-"+std::to_string(difficulty)+" kills "+std::to_string(score)+" repeat "+
+                std::to_string(g.kills)+" total "+std::to_string(map.objects->totalEnemies));
+        if(!reverse && !early)
+            std::cout<<"score "<<rd<<" "<<level<<" "<<difficulty<<" "<<score<<" "<<map.objects->totalEnemies<<'\n';
+    }
     static bool fired(const Gameplay &g, int id) { return g.activatedGroups_[id]; }
     static bool placed(const Gameplay &g, size_t i) { return g.enemyState_[i].placedBySensor; }
 };
@@ -22,6 +57,8 @@ int main(int argc, char **argv) {
         int cells=0, portals=0, doors=0, calls=0, inactive=0, missing=0;
         for (int d=1; d<=(rd?1:3); ++d) for (int l=1; l<=(rd?11:10); ++l) {
             const auto map=World::load(argv[rd+1],rd,l,d);
+            if(parts==1) for(bool reverse:{false,true}) for(bool early:{false,true})
+                CampaignCoverage::score(map,l,d,reverse,early);
             std::bitset<256> linked;
             for (int k=0; k<int(map.cells.size()); ++k) {
                 const auto &c=map.cells[k];

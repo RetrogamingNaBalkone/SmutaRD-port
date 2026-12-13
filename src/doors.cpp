@@ -83,6 +83,7 @@ void Doors::replaceWithKey(int cell) {
             }) == 1)
             timerOnly_.push_back(*panel);
     }
+    ++visibilityRevision;
     replacedCells_.push_back(cell);
     panels.erase(panel);
 }
@@ -96,6 +97,7 @@ bool Doors::hit(float x, float y) {
         if (door.mode == 10) {
             if (state.phase == DoorState::Open) return !(door.objectFlags & 8);
             state.phase = DoorState::Open;
+            ++visibilityRevision;
             return true;
         }
         // Flag 8 appears on the first opening tick, after registration.
@@ -225,6 +227,7 @@ void Doors::advancePanel(const Door &door, bool occupied) {
     if (state.phase == DoorState::Opening) {
         if (state.frame < 13) {
             if (!door.sound.empty()) sounds_.push_back({DoorSound::Continue,door.sound,door.symbol});
+            if (!state.frame) ++visibilityRevision;
             ++state.frame;
         } else {
             state.phase = DoorState::Open;
@@ -250,6 +253,7 @@ void Doors::advancePanel(const Door &door, bool occupied) {
             state.phase = DoorState::Closing;
             --state.frame;
         } else {
+            ++visibilityRevision;
             state = {};
             if (!door.sound.empty()) sounds_.push_back({DoorSound::Stop,door.sound,door.symbol});
             notice_ = "Door closed";

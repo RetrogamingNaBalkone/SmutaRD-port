@@ -19,7 +19,7 @@ static std::unique_ptr<Backend> probeGL(SDL_Window *w, const Scene &scene, bool 
 
 static int pollMenu(SDL_Event *event) {
     constexpr auto enter = SDL_SCANCODE_RETURN, down = SDL_SCANCODE_DOWN;
-    constexpr SDL_Scancode keys[]{enter, enter, enter, SDL_SCANCODE_ESCAPE, down, down, enter,
+    constexpr SDL_Scancode keys[]{enter, down, down, down, enter,
                                   enter, SDL_SCANCODE_RIGHT, down, SDL_SCANCODE_LEFT, SDL_SCANCODE_UP,
                                   SDL_SCANCODE_LEFT, SDL_SCANCODE_RIGHT, SDL_SCANCODE_ESCAPE,
                                   SDL_SCANCODE_ESCAPE, SDL_SCANCODE_ESCAPE};
@@ -27,7 +27,7 @@ static int pollMenu(SDL_Event *event) {
     if (step++ % 2)
         return 0;
     *event = {};
-    if (step / 2 == std::size(keys)) {
+    if (step / 2 >= std::size(keys)) {
         event->type = SDL_QUIT;
         return 1;
     }
@@ -53,13 +53,25 @@ int main(int argc, char **argv) try {
     SDL_setenv("SDL_AUDIODRIVER", "dummy", 1);
     Options o;
     o.data = fs::absolute("build/windows/profile-runs") / std::to_string(SDL_GetPerformanceCounter());
+    fs::create_directories(o.data.parent_path());
+    if (!fs::create_directory(o.data)) throw std::runtime_error("Profile directory already exists");
+    struct Cleanup {
+        fs::path path;
+        ~Cleanup() {
+            std::error_code ec;
+            for (const char *name : {"smuta","rd"})
+                if (fs::is_symlink(path/name,ec)) fs::remove(path/name,ec);
+            fs::remove_all(path/"user-data",ec);
+            fs::remove(path,ec);
+        }
+    } cleanup{o.data};
     fs::create_directories(o.data / "user-data/smuta");
     for (int i = 1; i <= 2; ++i)
         fs::create_directory_symlink(fs::absolute(argv[i]), o.data / (i == 1 ? "smuta" : "rd"));
-    auto settings = o.data / "user-data/smuta/settings.ini";
+    auto settings = o.data / "user-data/settings.ini";
     reject = "D";
     run(o);
-    if (attempts != "DEEE" || smutard::Preferences::load(settings).renderer != "opengl")
+    if (attempts != "DEE" || smutard::Preferences::load(settings).renderer != "opengl")
         throw std::runtime_error("menu sequence " + attempts);
     o.game = "smuta";
     o.frames = 1;

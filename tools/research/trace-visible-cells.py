@@ -4,7 +4,7 @@ from pathlib import Path
 import struct
 import pefile
 from unicorn import Uc, UC_ARCH_X86, UC_MODE_32
-from unicorn.x86_const import UC_X86_REG_ESP, UC_X86_REG_EIP, UC_X86_REG_EAX
+from unicorn.x86_const import UC_X86_REG_ESP, UC_X86_REG_EIP, UC_X86_REG_EAX, UC_X86_REG_EBX
 
 
 def trace(rd, maps):
@@ -53,6 +53,16 @@ def trace(rd, maps):
             rows.append(row)
     alert,melee,base=((0x4151ec,0x415124,0x4f1434) if rd else (0x42329c,0x4231d4,0x48aab4))
     actor,target=player+0x2000,player+0x3000
+    # Run the actual door constructor and opening flag writes.
+    initialize,opened=((0x414373,0x414492) if rd else (0x42217c,0x422296))
+    for raw in (64,72,80,88):
+        put(actor+0x1b,"H",raw)
+        u.reg_write(UC_X86_REG_EBX,actor)
+        u.emu_start(initialize,0x414398 if rd else 0x42219b,count=20)
+        flags=int.from_bytes(u.mem_read(actor+0x1b,2),"little")
+        assert flags==(raw & ~(24 if rd else 16)) | (0 if raw&8 else 2)
+        u.emu_start(opened,opened+11,count=5)
+        assert not u.mem_read(actor+0x1b,1)[0]&2
     def distance_check(entry,ax,ay,radius,px,py):
         prev=bytes(u.mem_read(base,4))
         put(base,"I",world)
@@ -64,7 +74,7 @@ def trace(rd, maps):
         u.mem_write(base,prev)
         return u.reg_read(UC_X86_REG_EAX)
     # Sleeping positions and alert radii in Smuta 1, in world units.
-    sentries={220:(15104,21248,8000),253:(11520,28416,4000),252:(17152,23808,4000)}
+    sentries={218:(15104,25856,8000),220:(15104,21248,8000),253:(11520,28416,4000),252:(17152,23808,4000)}
     near={}
     first={}
     wakes={}
@@ -103,8 +113,8 @@ def trace(rd, maps):
                     if symbol in visit and symbol not in near and distance_check(alert,ax,ay,radius,int(x),int(y)):
                         near[symbol]=int(d)
     if not rd:
-        assert near=={220:21,253:22,252:34}
-        assert wakes=={218:-8,**near}
+        assert near=={218:-8},near
+        assert wakes==near
     else:
         assert wakes=={62:24,63:24}
     for delta in (-1,0,1):

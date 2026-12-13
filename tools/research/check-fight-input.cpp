@@ -23,10 +23,10 @@ struct FightCapture {
     bool reference=false;
     static constexpr int width=640,height=480;
 
-    void start(const World &w,bool rd,int api) {
+    void start(const World &w,bool rd,int api,std::filesystem::path base={}) {
         reference=api==0;
-        dir=std::filesystem::path("research/evidence/first-fight")/(rd?"rd":"smuta")/
-            ("impact-"+std::to_string(api));
+        if(base.empty()) base=std::filesystem::path("research/evidence/first-fight")/(rd?"rd":"smuta");
+        dir=base/("impact-"+std::to_string(api));
         std::filesystem::create_directories(dir);
         SDL_GL_ResetAttributes();
         if(api) {
@@ -49,7 +49,6 @@ struct FightCapture {
 
     void record(const World &w,View view,const Gameplay &g,int actor,int tick,int sourceHeight) {
         const bool rd=w.objects->raisingDead;
-        if(rd ? tick<52 || tick>69 : !((tick>=66 && tick<=82) || (tick>=144 && tick<=162))) return;
         view.horizon=int(std::lround(view.horizon*float(height)/sourceHeight));
         updateHand(scene,*w.objects,height,g.hudFrame,g.hudShift,g.hudOffsets);
         scene.damageFlash=g.damageFlash();
@@ -61,7 +60,7 @@ struct FightCapture {
             if(std::string(suffix)!="-nopanel") addDoors(scene,w);
             addActors(scene,view,height,w,game);
             scene.sortBillboards();
-            renderer->draw(scene,view,(dir/(std::to_string(tick)+suffix+".bmp")).string());
+            renderer->draw(scene,view,(dir/(std::to_string(tick)+suffix+".png")).string());
         };
         draw(g,"");
         {
@@ -75,7 +74,7 @@ struct FightCapture {
             isolated.dynamicStart=0;
             for (size_t i=0;i<scene.spriteStart;++i) isolated.materials[i].triangles.clear();
             const auto prefix=(dir/(std::to_string(tick)+"-sprites")).string();
-            renderer->draw(isolated,view,prefix+".bmp");
+            renderer->draw(isolated,view,prefix+".png");
             if (reference) writeSpriteSnapshot(scene,prefix+".bin");
         }
         if(!rd && tick==157) draw(g,"-nopanel");
@@ -89,8 +88,50 @@ struct FightCapture {
     }
 };
 
+// Both corrected spawns have an open line of sight from two cells south.
+// Only the observer and the incoming contact are staged.
+static void levelSeven(const char *data, int cell, const char *base) {
+    for(int api:{0,1,2}) {
+        auto world=World::load(data,false,7,1);
+        Gameplay game(world);
+        const int n=game.enemyAtCell(cell);
+        check(n>=0 && world.objects->initialEnemyAliases.empty(),"Unexpected level 7 placement");
+        const auto actor=game.actors.at(n);
+        View view{actor.x,actor.y-2,actor.baseZ+world.eyeHeight,1.57079633f};
+        check(!world.cells.at(cell-128).solid && !world.cells.at(cell-64).solid,"Blocked observer");
+        FightCapture capture;
+        capture.start(world,false,api,base);
+        int voices=0;
+        for(int tick=0;tick<19;++tick) {
+            if(tick==2)
+                game.shots.push_back({actor.x,actor.y-.31f,actor.baseZ+.72f,0,1,0,1,0,false,-1,500});
+            game.playFrame(world,view,{},.055f,480,false);
+            for(const auto &event:game.soundEvents)
+                if(event.source.role==SoundSource::Death && event.source.id==actor.symbol) {
+                    check(tick==2 && event.name==actor.deathSound,"Incorrect death sound");
+                    ++voices;
+                }
+            const bool hit=tick>=2 && tick<17;
+            check(game.impacts.size()==size_t(hit) && game.kills==int(tick>=17),"Contact timing");
+            if(hit) check(game.impacts.front().clip==world.objects->projectiles[1].actorImpact,
+                          "Wrong actor impact");
+            capture.record(world,view,game,n,tick,480);
+        }
+        check(voices==1 && !game.active[n],"Duplicate voice or surviving actor");
+    }
+}
+
 int main(int argc, char **argv) {
-    const int api=argc==5 && std::string(argv[3])=="--capture"?std::stoi(argv[4]):-1;
+    if(argc==5 && std::string(argv[2])=="--level7") {
+        SDL_SetMainReady();
+        check(SDL_Init(SDL_INIT_VIDEO)==0,"SDL video");
+        const int symbol=std::stoi(argv[3]);
+        check(symbol==198 || symbol==211,"Expected 198 or 211");
+        levelSeven(argv[1],symbol==198?20*64+43:50*64+21,argv[4]);
+        SDL_Quit();
+        return 0;
+    }
+    const int api=(argc==5 || argc==6) && std::string(argv[3])=="--capture"?std::stoi(argv[4]):-1;
     if (argc!=3 && (api<0 || api>2)) return 2;
     SDL_SetMainReady();
     for (auto name : {"SDL_XINPUT_ENABLED","SDL_JOYSTICK_HIDAPI","SDL_JOYSTICK_RAWINPUT",
@@ -348,7 +389,11 @@ int main(int argc, char **argv) {
             };
             const int height=rd?480:768, start=rd && engage?7:0, side=start+(rd?8:11), stop=side+(rd?24-start:33);
             FightCapture capture;
-            if(api>=0 && scenario==1 && !controller && parts==1) capture.start(w,rd,api);
+            if(api>=0 && scenario==1 && !controller && parts==1) {
+                std::filesystem::path destination;
+                if(argc==6) destination=std::filesystem::path(argv[5])/(rd?"rd":"smuta");
+                capture.start(w,rd,api,destination);
+            }
             int actor=0;
             while(g.actors.at(actor).kind!=9 || g.actors.at(actor).symbol!=(rd?63:218)) ++actor;
             int hp=g.enemyHealth[actor],wake=0,attack=0;
@@ -414,7 +459,8 @@ int main(int argc, char **argv) {
                         attack+=s.source.role==SoundSource::Attack;
                     }
                 }
-                if(capture.renderer) capture.record(w,v,g,actor,t,height);
+                if(capture.renderer && (rd ? t>=52 && t<=69 : (t>=66 && t<=82) || (t>=144 && t<=162)))
+                    capture.record(w,v,g,actor,t,height);
                 if(!engage && !controller && !rd && (t==81 || t==82 || t==98 || t==99))
                     check(g.health==(t<82?100:t<99?90:80),"Smuta first contact timing");
                 if(!engage && !controller && rd && (t==45 || t==46 || t==54 || t==55))

@@ -1,6 +1,7 @@
 // Compile the frontend here so the audit uses the exact glyph metrics and UTF-8 decoder.
 #include "../../src/frontend.cpp"
 #include "../../src/preferences.hpp"
+#include "../../src/render.hpp"
 #include <fstream>
 #include <iostream>
 #include <map>
@@ -44,7 +45,7 @@ void imageFile(Texture picture, const std::string &id) {
     auto *surface = SDL_CreateRGBSurfaceWithFormatFrom(picture.pixels.data(),picture.width,picture.height,
                                                         32,picture.width*4,SDL_PIXELFORMAT_ARGB8888);
     if (!surface) throw std::runtime_error(SDL_GetError());
-    const int result = SDL_SaveBMP(surface,(output/(id+".bmp")).u8string().c_str());
+    const int result = saveCapture(surface,(output/(id+".png")).u8string());
     SDL_FreeSurface(surface);
     if (result) throw std::runtime_error(SDL_GetError());
 }

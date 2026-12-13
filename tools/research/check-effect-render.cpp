@@ -74,7 +74,7 @@ static void captureTurn(const char *dir, bool rd, int api, const fs::path &out,
         if (sprites.billboards.size()!=size_t(step!=0) ||
             (step && sprites.billboards.front().material!=sprites.spriteStart+last))
             throw std::runtime_error("Last frame changed during turn");
-        auto name=std::string(rd?"rd":"smuta")+"-turn-"+std::to_string(api)+"-"+std::to_string(step)+".bmp";
+        auto name=std::string(rd?"rd":"smuta")+"-turn-"+std::to_string(api)+"-"+std::to_string(step)+".png";
         renderer->draw(sprites,camera,(out/name).string());
     }
 }
@@ -132,7 +132,7 @@ static void capture(const char *dir, bool rd, int api, const fs::path &out) {
             addBillboard(scene,view,height,0,view.x+cs*792/512,view.y+sn*792/512,
                       view.z-image.height*type.pixelSize/2,type.pixelSize);
             const auto file = std::string(rd?"rd":"smuta")+"-"+std::to_string(api)+"-"+
-                              std::to_string(angle)+"-"+std::to_string(distance)+".bmp";
+                              std::to_string(angle)+"-"+std::to_string(distance)+".png";
             renderer->draw(scene,view,(out/file).string());
         }
     }
@@ -146,7 +146,7 @@ static void capture(const char *dir, bool rd, int api, const fs::path &out) {
             w.light.edge=1230-distance;
             addBillboard(scene,v,height,frame,3.5f,1,0,actor->unitsPerPixel);
             auto file = std::string(rd?"rd":"smuta")+"-enemy-"+std::to_string(api)+"-"+
-                        std::to_string(frame)+"-"+std::to_string(distance)+".bmp";
+                        std::to_string(frame)+"-"+std::to_string(distance)+".png";
             renderer->draw(scene,v,(out/file).string());
         }
     }
@@ -163,7 +163,7 @@ static void capture(const char *dir, bool rd, int api, const fs::path &out) {
             if (scene.billboards.size()!=size_t(layers+1) || scene.billboards.front().material!=5)
                 throw std::runtime_error("blend order");
             auto file=std::string(rd?"rd":"smuta")+"-blend-"+std::to_string(api)+"-"+
-                      std::to_string(offset)+"-"+std::to_string(layers)+".bmp";
+                      std::to_string(offset)+"-"+std::to_string(layers)+".png";
             renderer->draw(scene,v,(out/file).string());
         }
     }
@@ -193,7 +193,7 @@ static void capture(const char *dir, bool rd, int api, const fs::path &out) {
             tris.insert(tris.end(),{a,point(r,t),c,a,c,point(l,b)});
         }
         auto file=std::string(rd?"rd":"smuta")+"-edge-"+std::to_string(api)+"-"+
-                  std::to_string(order)+"-"+std::to_string(offset)+"-"+std::to_string(mask)+".bmp";
+                  std::to_string(order)+"-"+std::to_string(offset)+"-"+std::to_string(mask)+".png";
         renderer->draw(scene,v,(out/file).string());
         if (!api && mask<0) writeSpriteSnapshot(scene,(out/file).replace_extension(".bin").string());
     }
@@ -214,7 +214,7 @@ static void capture(const char *dir, bool rd, int api, const fs::path &out) {
             SDL_WINDOW_HIDDEN|(api ? SDL_WINDOW_OPENGL : 0)),SDL_DestroyWindow);
         if (!test) throw std::runtime_error(SDL_GetError());
         auto backend=api?opengl(test.get(),flat,api==2):software(test.get(),size.w,size.h);
-        auto file=std::string(rd?"rd":"smuta")+"-hud-"+std::to_string(api)+"-"+std::to_string(size.w)+".bmp";
+        auto file=std::string(rd?"rd":"smuta")+"-hud-"+std::to_string(api)+"-"+std::to_string(size.w)+".png";
         backend->draw(flat,View{},(out/file).string());
     }
     captureTurn(dir,rd,api,out,window.get(),scene.scale);

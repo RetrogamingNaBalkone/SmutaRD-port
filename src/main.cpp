@@ -1,4 +1,5 @@
 ﻿#include "audio.hpp"
+#include "automap.hpp"
 #include "checkpoint.hpp"
 #include "frontend.hpp"
 #include "input.hpp"
@@ -120,8 +121,26 @@ Window createWindow(const Options &o, const smutard::Preferences &prefs, bool fu
     return window;
 }
 int playGame(Options &o, bool chooseGame, bool hasSmuta, bool hasRD) {
-    const auto settings = o.data / "user-data" / o.game;
-    const auto savePath = settings / "checkpoint.txt";
+    const auto settings = o.data / "user-data";
+    const auto savePath = settings / o.game / "checkpoint.txt";
+    auto sharedFile = [&](const char *name) {
+        const auto dest = settings / name;
+        if (fs::exists(dest)) return dest;
+        fs::path latest;
+        for (auto game : {"smuta", "rd"}) {
+            const auto old = settings / game / name;
+            if (fs::is_regular_file(old) && (latest.empty() ||
+                fs::last_write_time(old) > fs::last_write_time(latest))) latest = old;
+        }
+        if (latest.empty()) return dest;
+        // Never overwrite an existing shared profile or modify the old ones.
+        if (o.frames) return latest;
+        std::error_code ec;
+        fs::copy_file(latest, dest, ec);
+        if (!ec || fs::exists(dest)) return dest;
+        SDL_Log("Could not import %s: %s", name, ec.message().c_str());
+        return latest;
+    };
     const bool rd = o.game == "rd";
     const int levelCount = rd ? 11 : 10;
     auto checkpoint = readCheckpoint(savePath, levelCount);
@@ -129,7 +148,7 @@ int playGame(Options &o, bool chooseGame, bool hasSmuta, bool hasRD) {
     bool unreadableSave = !checkpoint && (fs::exists(savePath, readError) || readError);
     bool saveFailed = false;
     const std::string saveWarning = "Progress not saved";
-    auto prefs = smutard::Preferences::load(settings / "settings.ini");
+    auto prefs = smutard::Preferences::load(sharedFile("settings.ini"));
     // A command-line override lasts for this run, even across map transitions.
     auto language = o.language.empty() ? prefs.language : o.language;
     bool ru = language == "ru" || (language == "auto" && !rd);
@@ -157,6 +176,8 @@ int playGame(Options &o, bool chooseGame, bool hasSmuta, bool hasRD) {
         scene.scale = viewScale(o.data / o.game, rd);
         View camera = spawnView(world);
         smutard::Gameplay game(world);
+        smutard::Automap map;
+        bool wasMap = false;
         if (resumeCheckpoint && checkpoint)
             restoreInventory(*checkpoint, game);
         resumeCheckpoint = false;
@@ -182,7 +203,7 @@ int playGame(Options &o, bool chooseGame, bool hasSmuta, bool hasRD) {
         };
         std::unique_ptr<Backend> backend;
         auto changeVideo = [&](smutard::Preferences &next, bool startup) {
-            const bool full = window && (SDL_GetWindowFlags(window.get()) & SDL_WINDOW_FULLSCREEN);
+            const bool full = next.fullscreen && !o.frames;
             auto oldContext = SDL_GL_GetCurrentContext();
             bool alternate = !forcedGL;
             for (;;) {
@@ -190,8 +211,11 @@ int playGame(Options &o, bool chooseGame, bool hasSmuta, bool hasRD) {
                     auto win = createWindow(o, next, full);
                     auto replacement = makeBackend(win.get(), next);
                     backend = std::move(replacement);
-                    if (!o.frames)
+                    if (!o.frames) {
                         SDL_ShowWindow(win.get());
+                        if (window && (SDL_GetWindowFlags(window.get()) & SDL_WINDOW_INPUT_FOCUS))
+                            SDL_RaiseWindow(win.get());
+                    }
                     if (controls)
                         controls->attachWindow(win.get());
                     window = std::move(win);
@@ -218,7 +242,7 @@ int playGame(Options &o, bool chooseGame, bool hasSmuta, bool hasRD) {
         if (!window) {
             changeVideo(prefs, true);
             controls = std::make_unique<smutard::Input>(window.get(), false);
-            controls->readBindings(settings / "controls.ini");
+            controls->readBindings(sharedFile("controls.ini"));
         } else {
             try {
                 backend = makeBackend(window.get(), prefs);
@@ -257,6 +281,22 @@ int playGame(Options &o, bool chooseGame, bool hasSmuta, bool hasRD) {
         std::string previousNotice;
         Mode previousMode = Mode::Play;
         std::string videoError;
+        auto toggleFullscreen = [&] {
+            videoError.clear();
+            const bool full = !prefs.fullscreen;
+            if (SDL_SetWindowFullscreen(window.get(), full ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0) < 0) {
+                videoError = SDL_GetError();
+                previousChoice = -1;
+                return;
+            }
+            prefs.fullscreen = full;
+            if (!full) {
+                const auto r = smutard::resolutions.at(prefs.resolution);
+                SDL_SetWindowSize(window.get(), r.w, r.h);
+            }
+            prefs.save(settings / "settings.ini");
+            previousChoice = -1;
+        };
         double exitFlashMs = 0;
         bool reload = false;
         while (!reload) {
@@ -265,6 +305,37 @@ int playGame(Options &o, bool chooseGame, bool hasSmuta, bool hasRD) {
             while (SDL_PollEvent(&e)) {
                 if (e.type == SDL_QUIT)
                     return 0;
+                // Consume fullscreen shortcuts before Input can queue a game action.
+                // An explicit F11 binding takes priority during an attempt.
+                if (!capturing && e.type == SDL_KEYDOWN && !e.key.repeat &&
+                    (e.key.keysym.sym == SDLK_F11 ||
+                     (e.key.keysym.sym == SDLK_RETURN && (e.key.keysym.mod & KMOD_ALT)))) {
+                    const bool playing = mode == Mode::Play || mode == Mode::AttemptStart || mode == Mode::Attempt;
+                    const bool bound = playing && e.key.keysym.sym == SDLK_F11 &&
+                        std::any_of(smutard::actions.begin(), smutard::actions.end(), [&](const auto &action) {
+                            return action.key(input.bindings) == e.key.keysym.scancode;
+                        });
+                    if (!bound) {
+                        toggleFullscreen();
+                        continue;
+                    }
+                }
+                if (e.type == SDL_WINDOWEVENT && e.window.event == SDL_WINDOWEVENT_FOCUS_LOST)
+                    map.keyHeld = map.buttonHeld = false;
+                if (mode == Mode::Play && game.health > 0) {
+                    const bool mapKey = (e.type == SDL_KEYDOWN || e.type == SDL_KEYUP) &&
+                        e.key.keysym.scancode == input.bindings.automap;
+                    const bool mapButton = (e.type == SDL_CONTROLLERBUTTONDOWN || e.type == SDL_CONTROLLERBUTTONUP) &&
+                        e.cbutton.button == input.bindings.padMap;
+                    if (mapKey || mapButton) {
+                        auto &held = mapKey ? map.keyHeld : map.buttonHeld;
+                        if (e.type == SDL_KEYUP || e.type == SDL_CONTROLLERBUTTONUP) {
+                            if (held) map.open = !map.open;
+                            held = false;
+                        } else if (mapButton || (!e.key.repeat && !(e.key.keysym.mod & KMOD_ALT))) held = true;
+                        continue;
+                    }
+                }
                 if (mode == Mode::Play || e.type == SDL_WINDOWEVENT || e.type == SDL_CONTROLLERDEVICEADDED ||
                     e.type == SDL_CONTROLLERDEVICEREMOVED)
                     input.handle(e);
@@ -290,13 +361,6 @@ int playGame(Options &o, bool chooseGame, bool hasSmuta, bool hasRD) {
                         capturing = false;
                         previousChoice = -1;
                     }
-                    continue;
-                }
-                if (e.type == SDL_KEYDOWN && !e.key.repeat &&
-                    (e.key.keysym.sym == SDLK_F11 ||
-                     (e.key.keysym.sym == SDLK_RETURN && (e.key.keysym.mod & KMOD_ALT)))) {
-                    bool full = (SDL_GetWindowFlags(window.get()) & SDL_WINDOW_FULLSCREEN) != 0;
-                    SDL_SetWindowFullscreen(window.get(), full ? 0 : SDL_WINDOW_FULLSCREEN_DESKTOP);
                     continue;
                 }
                 bool key = e.type == SDL_KEYDOWN && !e.key.repeat;
@@ -470,6 +534,10 @@ int playGame(Options &o, bool chooseGame, bool hasSmuta, bool hasRD) {
                                                  : mode == Mode::Controls ? 2
                                                                           : 3);
                     } else if (change && choice != n - 1) {
+                        if (mode == Mode::Graphics && choice == 3) {
+                            toggleFullscreen();
+                            continue;
+                        }
                         if (mode == Mode::Graphics && choice == 2) {
                             ru = !ru;
                             language = prefs.language = ru ? "ru" : "en";
@@ -484,7 +552,17 @@ int playGame(Options &o, bool chooseGame, bool hasSmuta, bool hasRD) {
                                 next.resolution = (next.resolution + int(smutard::resolutions.size()) + dir) %
                                                   smutard::resolutions.size();
                             try {
-                                changeVideo(next, false);
+                                if (next.renderer != prefs.renderer) {
+                                    changeVideo(next, false);
+                                } else {
+                                    // Keep the native window, input focus and GL context alive.
+                                    if (next.renderer == "software")
+                                        backend = makeBackend(window.get(), next);
+                                    if (!prefs.fullscreen) {
+                                        const auto size = smutard::resolutions.at(next.resolution);
+                                        SDL_SetWindowSize(window.get(), size.w, size.h);
+                                    }
+                                }
                                 if (settingsParent == Mode::Pause && prefs.resolution != next.resolution) {
                                     // A change in pixel units is not a look command at a door.
                                     const int h = backend->height();
@@ -530,7 +608,12 @@ int playGame(Options &o, bool chooseGame, bool hasSmuta, bool hasRD) {
                         prefs.mouse = input.mouseLook();
                         prefs.save(settings / "settings.ini");
                     }
+                    if (map.open && back) {
+                        map.close();
+                        continue;
+                    }
                     if (back || button == SDL_CONTROLLER_BUTTON_START) {
+                        map.close();
                         prefs.mouse = input.mouseLook();
                         input.setMouseLook(false);
                         audio.setEffectsPaused(true);
@@ -610,10 +693,13 @@ int playGame(Options &o, bool chooseGame, bool hasSmuta, bool hasRD) {
                     input.setMouseLook(false);
                 }
             }
+            if (mode != Mode::Play || game.health <= 0) map.close();
+            if (mode == Mode::Play || mode == Mode::AttemptStart) map.discover(world,camera,scene.scale);
             const int outputHeight = backend->height();
             beginSprites(scene);
             addDoors(scene, world);
-            addActors(scene, camera, outputHeight, world, game);
+            const auto renderCamera = game.renderView(world, camera);
+            addActors(scene, renderCamera, outputHeight, world, game);
             scene.sortBillboards();
             updateHand(scene, *world.objects, outputHeight, game.hudFrame, game.hudShift, game.hudOffsets);
             int ammo = game.ammo[game.weapon];
@@ -621,12 +707,16 @@ int playGame(Options &o, bool chooseGame, bool hasSmuta, bool hasRD) {
             if (mode == Mode::Play && saveWarningSeconds > 0) saveWarningSeconds -= dt;
             const std::string &notice = saveWarningSeconds > 0 && game.health && game.notice.empty()
                 ? saveWarning : game.notice;
-            if (mode != previousMode || choice != previousChoice || game.health != previousHealth ||
-                ammo != previousAmmo || notice != previousNotice || (showWorld && sightHeight != outputHeight)) {
+            const bool overlayChanged = map.open ? map.needsRedraw(world,game) :
+                ammo != previousAmmo || notice != previousNotice || (showWorld && sightHeight != outputHeight);
+            if (map.open != wasMap || overlayChanged || mode != previousMode || choice != previousChoice ||
+                game.health != previousHealth) {
                 if (mode == Mode::Title)
                     scene.overlay = &world.frontend->title;
                 else {
-                    if (showWorld || mode == Mode::Attempt || mode == Mode::LevelResult) {
+                    if (map.open)
+                        layer = map.draw(world,game,camera,o.level);
+                    else if (showWorld || mode == Mode::Attempt || mode == Mode::LevelResult) {
                         const int hudHeight = rd ? 480 : showWorld ? outputHeight : 200;
                         const int hudWidth = rd ? 640 : showWorld ? outputHeight * 4 / 3 : 320;
                         layer = world.frontend->hud(game.health, ammo, hudWidth, hudHeight,
@@ -653,6 +743,7 @@ int playGame(Options &o, bool chooseGame, bool hasSmuta, bool hasRD) {
                     scene.overlay = &layer;
                 }
                 ++scene.overlayRevision;
+                wasMap = map.open;
                 previousMode = mode;
                 previousChoice = choice;
                 previousHealth = game.health;
@@ -665,16 +756,16 @@ int playGame(Options &o, bool chooseGame, bool hasSmuta, bool hasRD) {
                 ++scene.sightRevision;
             }
             scene.damageFlash = showWorld && game.damageFlash();
-            scene.sight = showWorld && !sight.pixels.empty() ? &sight : nullptr;
+            scene.sight = showWorld && !map.open && !sight.pixels.empty() ? &sight : nullptr;
             ++frame;
-            backend->draw(scene, camera, frame == std::max(1, o.frames) ? o.capture : "");
+            backend->draw(scene, renderCamera, frame == std::max(1, o.frames) ? o.capture : "");
             if (o.frames && frame >= o.frames) {
                 std::cout << o.game << " " << prefs.renderer << " frames=" << frame
                           << " cells=" << world.cells.size() << " textures=" << world.textures.size()
                           << " camera=" << camera.x << "," << camera.y << "," << camera.z << "\n";
                 return 0;
             }
-            if (prefs.renderer == "software" || mode != Mode::Play)
+            if (!backend->vsync && (prefs.renderer == "software" || mode != Mode::Play))
                 SDL_Delay(mode == Mode::Play ? 1 : 16);
         }
     }
@@ -741,7 +832,7 @@ int main(int argc, char **argv) {
         std::puts(
             "smutard [--game smuta|rd] [--renderer software|opengl|gles2] [--level N] [--difficulty 1..3]\n"
             "        [--data-root DIR] [--language auto|ru|en] [--no-mouselook] [--frames N] [--capture "
-            "FILE.bmp]");
+            "FILE.png]");
         return 0;
     }
     try {

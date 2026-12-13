@@ -77,7 +77,7 @@ static void doorStep(World world, int parts, int direction, int scenario) {
         door.x=4+i;
         door.y=5;
         door.symbol=37+i;
-        if (scenario>=15) door.sound="door";
+        if (scenario>=15 || closing) door.sound="door";
         door.type=7;
         door.objectFlags=scenario==14 ? 74 : 66;
         door.mask=scenario>=4 && scenario<8;
@@ -101,14 +101,20 @@ static void doorStep(World world, int parts, int direction, int scenario) {
         int events=0;
         for (int i=0; i<parts; ++i) {
             game.playFrame(world,view,input,(scenario==16 ? .110f : .055f)/parts,480,false);
-            if (scenario>=15) for (const auto &event : game.soundEvents) {
-                if (event.source.role==SoundSource::Impact) events=events*10+(event.action==SoundEvent::Stop ? 2 : 1);
+            if (scenario>=15 || closing) for (const auto &event : game.soundEvents) {
+                if (!closing && event.source.role==SoundSource::Impact) events=events*10+(event.action==SoundEvent::Stop ? 2 : 1);
                 if (event.source.role==SoundSource::Door) events=events*10+(event.action==SoundEvent::Stop ? 4 : 3);
             }
         }
         std::cout << world.objects->raisingDead << ' ' << parts << ' ' << direction << ' ' << scenario
                   << ' ' << tick << ' ' << std::lround(view.x*512) << ' ' << game.health
-                  << ' ' << world.doors.states[37].frame << ' ' << world.doors.states[38].frame << ' ' << events << '\n';
+                  << ' ' << world.doors.states[37].frame << ' ' << world.doors.states[38].frame << ' ' << events;
+        if (closing) for (int i=0; i<2; ++i) {
+            const auto &state=world.doors.states[37+i];
+            const bool blocksHit=world.doors.hit(4.5f+i,5.5f);
+            std::cout << ' ' << (16*state.passable()+8*!blocksHit+2*!state.transparent());
+        }
+        std::cout << '\n';
     }
 }
 

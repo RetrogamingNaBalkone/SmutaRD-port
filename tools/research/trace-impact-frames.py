@@ -23,7 +23,7 @@ def archive_entry(path, name, rd):
     raise ValueError(name)
 
 
-def trace(rd, short, contact_tick):
+def trace(rd, short, contact_tick, flight, impact):
     originals = Path("originals")
     exe = next(originals.rglob("Rd.EXE" if rd else "SMUTA.EXE"))
     digest = ("caca5b11ae8abedf526412fdf6e4a790aa33ea91bc3b3c0f649fe64989a00f91" if rd else
@@ -34,8 +34,8 @@ def trace(rd, short, contact_tick):
     image = pe.get_memory_mapped_image()
     cpu.mem_map(0x400000, (len(image)+4095) & ~4095)
     cpu.mem_write(0x400000, image)
-    obj, stack = 0x1000000, 0x10ff000
-    cpu.mem_map(obj, 0x100000)
+    obj, stack = 0x1000000, 0x15ff000
+    cpu.mem_map(obj, 0x600000)
     def write(addr, fmt, value):
         cpu.mem_write(addr, struct.pack(fmt, value))
     def read(addr, fmt):
@@ -47,10 +47,10 @@ def trace(rd, short, contact_tick):
         level = archive_entry(dat,"LEVEL1-1",False)
         name = re.search(rb"(?im)^\s*Palette\s*=\s*([^\r\n]+)",level)[1].strip().decode("cp1251")
         palette = archive_entry(dat,name,False)
-    flight = "PUSTO.FL" if rd or short else "PULKA2"
-    for index, name in enumerate((flight,"DESTROY")):
-        base = obj + 0x10000 + index * 0x40000
+    for index, name in enumerate((flight,impact)):
+        base = obj + 0x10000 + index * 0x300000
         blob = bytearray(archive_entry(dat, name, rd))
+        assert len(blob) < 0x2e0000
         count = struct.unpack_from("<H",blob,4)[0]
         struct.pack_into("<I",blob,8,base+12)
         sprite = 12 + count*10
@@ -117,7 +117,9 @@ def trace(rd, short, contact_tick):
         assert cpu.reg_read(UC_X86_REG_EIP) == end
         frames.append(names[read(current,"<I")])
     assert removed
-    return frames
+    assert hashlib.sha256(exe.read_bytes()).hexdigest() == digest
+    # Slot 6 in Smuta uses the same blank resource on both sides.
+    return [s.replace("I","F") if flight==impact else s for s in frames]
 
 
 if __name__ == "__main__":
@@ -126,13 +128,29 @@ if __name__ == "__main__":
     args = parser.parse_args()
     expected = []
     for rd in (False,True):
-        for short, tick in ((False,0),(False,4),(True,0)):
-            expected.append(" ".join(["rd" if rd else "smuta",str(int(short)),str(tick),*trace(rd,short,tick)]))
+        for slot in range(1,10):
+            if not rd and slot==7:
+                continue
+            short = slot in (1,6)
+            if rd:
+                flight = "TOPOR.FL" if slot in (3,8) else "BOMAG.FL" if slot in (5,9) else "PUSTO.FL"
+                wall = "BMAGDESTROY" if slot in (5,9) else "DESTROY"
+                body = "KROV" if slot>=6 else "KROVZ"
+            else:
+                flight = "TOPOR" if slot in (3,9) else "MAGICA" if slot in (5,8) else "PUSTO.FL" if short else "PULKA2"
+                wall = "MAGIC" if slot in (5,8) else "PUSTO.FL" if slot==6 else "DESTROY"
+                body = "POPAL"
+            for tick in ([0] if short else [0,4]):
+                for actor,impact in enumerate((wall,body)):
+                    expected.append(" ".join(["rd" if rd else "smuta",str(slot),str(tick),str(actor),
+                                              *trace(rd,short,tick,flight,impact)]))
     if args.check:
         actual = subprocess.check_output(args.check,text=True).splitlines()
         if actual != expected:
+            for a,b in zip(actual,expected):
+                if a!=b: print(a[:140],b[:140])
             raise SystemExit("Port output differs from native FL trace")
-        samples = sum(len(row.split())-3 for row in expected)
-        print(f"Matched {samples} sampled sprites, dimensions and pixels in six native impact traces.")
+        samples = sum(len(row.split())-4 for row in expected)
+        print(f"Matched {samples} sampled sprites, dimensions and pixels in {len(expected)} native impact traces.")
     else:
         print("\n".join(expected))

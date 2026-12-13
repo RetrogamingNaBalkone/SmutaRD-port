@@ -32,7 +32,7 @@ def check(game,side):
             assert fired==(-1 if i<launch else launch)
             assert shots==int(launch<=i<hit) and impacts==int(i==hit)
             def pixels(name):
-                with Image.open(path/f"{i}-{name}.bmp") as image:
+                with Image.open(path/f"{i}-{name}.png") as image:
                     return np.asarray(image.convert("RGB"))
             all_pixels=pixels("all")
             mask=np.any(all_pixels!=pixels("hidden"),axis=2)

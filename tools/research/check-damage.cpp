@@ -29,7 +29,7 @@ int main(int argc,char **argv){
    for(int step=0;step<3;++step){
     s.damageFlash=step==1;
     renderer->draw(s,camera,"build/windows/damage-"+std::string(rd?"rd":"smuta")+
-      "-"+std::to_string(mode)+"-"+std::to_string(step)+".bmp");
+      "-"+std::to_string(mode)+"-"+std::to_string(step)+".png");
    }
    renderer.reset();
    SDL_DestroyWindow(win);

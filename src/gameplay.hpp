@@ -63,6 +63,7 @@ struct Gameplay {
     bool exitReached = false;
     explicit Gameplay(const World &world);
     // Returns true when the player respawns and the input horizon needs resetting.
+    View renderView(const World &, const View &) const;
     bool playFrame(World &, View &, InputFrame, float seconds, int height, bool alwaysRun);
     void update(World &world, const View &view, const InputFrame &input, float seconds);
     void updateDoors(World &, const View &, float seconds) const;
@@ -101,6 +102,11 @@ struct Gameplay {
         int phase = 0;
     };
     std::array<MovementProbe,2> preview_{};
+    struct {
+        float x = 0, y = 0, z = 0, displayOffset = 0;
+        bool valid = false;
+    } lastProbe_;
+    bool smoothingStep_ = false;
     bool deathConfirmed_ = false, deathVoiceStopped_ = false;
     float deathFloor_ = 0;
     int deathHeight_ = 0, deathMinHeight_ = 0, deathRenderHeight_ = 0;
@@ -146,6 +152,8 @@ struct Gameplay {
     std::vector<int> visibleOrder_;
     float previousX_ = -1, previousY_ = -1;
     int previousYaw_ = -1000;
+    unsigned visibilityRevision_ = 0;
+    std::vector<unsigned char> doorBoundary_;
     std::array<bool, 256> activatedGroups_{};
     double noticeMs_ = 0;
     double actorClock_ = 0;

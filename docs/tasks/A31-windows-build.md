@@ -40,3 +40,7 @@ py tools/build-windows.py --llvm C:/Source/Smutabor/.tools/llvm-mingw-20261006-u
 ## Повтор после правки проекции стены
 
 Повторена описанная выше команда --repeat. Обе чистые сборки совпали между собой и по EXE с обычной сборкой через build/windows/cmake. [Обновлены хеши](windows-runtime.md).
+
+## 12 декабря 2026 года. PNG и общий профиль
+
+Сборка с [stb_image_write](../../third_party/stb_image_write.md) прошла tools/build-windows.py --repeat с теми же параметрами LLVM и SDL2. Хеши обновлены в [windows-runtime](windows-runtime.md).

@@ -99,6 +99,7 @@ int integer(const std::string &text) {
 }
 
 struct Definition {
+    unsigned char mapColor = 0;
     int type = -1, floor = 0, clearance = 0, yaw = 0, speed = 0, scale = 0;
     std::string wall, ceilingTile, floorTile, upperTile, lowerTile, sprite, sound;
     int flags = 0, graphicFlags = 0, mask = 0, doorMode = 0, delayMs = 0;
@@ -182,6 +183,7 @@ Level parseLevel(Bytes file) {
         obj.type = integer(t[1]);
         obj.floor = integer(t[4]);
         obj.scale = integer(t[3]);
+        obj.mapColor = static_cast<unsigned char>(integer(t[5]));
         obj.flags = integer(t[2]);
         obj.wall = flic;
         obj.sprite = sprite;
@@ -297,6 +299,12 @@ World World::load(const std::filesystem::path &gameDir, bool rd, int level, int 
 
     World world;
     world.floors.destinations.fill(-1);
+    if (!rd) {
+        for (unsigned i = 0; i < world.mapPalette.size(); ++i) {
+            auto component = [&](int c) { return unsigned(static_cast<unsigned char>(palette[i*3+c])) * 4; };
+            world.mapPalette[i] = 0xff000000u | component(0)<<16 | component(1)<<8 | component(2);
+        }
+    }
     world.light = Lighting::load(rd, parsed.lightEdge, parsed.lightStep, parsed.side,
                                  archive.get(parsed.light), palette);
     world.width = parsed.width;
@@ -336,6 +344,9 @@ World World::load(const std::filesystem::path &gameDir, bool rd, int level, int 
                                          std::to_string(y));
             Cell &cell = world.cells[y * world.width + x];
             cell.terrainType = terrain.type;
+            cell.mapType = object.type > 0 ? object.type : 0;
+            cell.mapColor = object.mapColor;
+            cell.floorColor = terrain.mapColor;
             cell.floorFlags = terrain.flags;
             cell.symbol = symbol(parsed.fcmap[row][x]);
             cell.action = terrain.action;
@@ -356,7 +367,13 @@ World World::load(const std::filesystem::path &gameDir, bool rd, int level, int 
             const auto &sightObject = (object.type == 1 || object.type == 9) ? parsed.objects[' '] : object;
             cell.sightFlags = sightObject.type < 0 ? 16 : sightObject.flags;
             cell.sightHeight = sightObject.floor;
-            if (object.type == 7) cell.sightDoor = symbol(parsed.tmap[row][x]);
+            if (object.type == 7) {
+                cell.sightDoor = symbol(parsed.tmap[row][x]);
+                // SMUTA 0x422187, RD 0x41437f. Closed opaque doors are
+                // ray boundaries even when the map only supplies flag 64.
+                cell.sightFlags &= ~16;
+                if (!(cell.sightFlags & 8)) cell.sightFlags |= 2;
+            }
             cell.solid = object.type == 2 || terrain.clearance == 0;
             cell.passableWall = object.type == 2 && (object.flags & 16) && terrain.clearance > 0;
             cell.terrainPixelSize = float(terrain.scale) / parsed.side;
@@ -415,11 +432,19 @@ World World::load(const std::filesystem::path &gameDir, bool rd, int level, int 
         throw std::runtime_error("Level has no player start");
     const auto resource = [&](const std::string &name) { return archive.get(name); };
     world.objects = loadObjects(world, script, rd, palette, resource);
-    // Restrict the campaign correction to the supplied LEVEL10-2.
-    if (!rd && level == 10 && difficulty == 2 && script.size() == 24174) {
+    // Only repair the supplied records. Custom maps keep native TMap semantics.
+    const bool duplicateCells = level == 7 && difficulty == 1 && script.size() == 24041;
+    const bool missingKey = level == 10 && difficulty == 2 && script.size() == 24174;
+    if (!rd && (duplicateCells || missingKey)) {
         std::uint32_t fingerprint = 2166136261u;
         for (unsigned char ch : script) fingerprint = (fingerprint ^ ch) * 16777619u;
-        if (fingerprint == 0x1cac864du) {
+        if (duplicateCells && fingerprint == 0x02c3d6bfu) {
+            // 198 and 211 have a second, invisible collision cell each.
+            // Keep their final positions, shared by all three difficulties.
+            world.objects->totalEnemies -= int(world.objects->initialEnemyAliases.size());
+            world.objects->initialEnemyAliases.clear();
+        }
+        if (missingKey && fingerprint == 0x1cac864du) {
             world.objects->encounterGroups['@'].push_back(char(0xe9));
             ++world.objects->totalEnemies;
         }

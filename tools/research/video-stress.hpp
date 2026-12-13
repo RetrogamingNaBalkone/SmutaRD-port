@@ -2,7 +2,8 @@
 // focus and mouse events against each replacement window, never the desktop.
 namespace videoStress {
 using Page = smutard::Page;
-int cycles, half, step;
+int cycles, half, step, walkFrames;
+std::vector<unsigned char> image, before;
 bool sent;
 Uint32 oldWindow;
 View saved;
@@ -27,7 +28,7 @@ void sampleResources() {
 }
 
 int poll(SDL_Event *event, Page page, int choice, const smutard::Preferences &prefs,
-         SDL_Window *window, const Backend &backend, const Scene &scene, const View &view,
+         SDL_Window *window, Backend &backend, const Scene &scene, const View &view,
          const smutard::World &world, const smutard::Gameplay &game) {
     if (sent) { sent=false; return 0; }
     // Drain actual SDL window events as well. Focus is supplied below since
@@ -72,7 +73,8 @@ int poll(SDL_Event *event, Page page, int choice, const smutard::Preferences &pr
     }
     if (step==6 || step==8) {
         const int index=step==6 ? (sw?2:1) : (sw?1:2);
-        require(id!=oldWindow && !SDL_GetWindowFromID(oldWindow),"window lifetime");
+        if (step==6) require(id!=oldWindow && !SDL_GetWindowFromID(oldWindow),"renderer window lifetime");
+        else require(id==oldWindow,"resolution replaced focused window");
         oldWindow=id;
         const auto disk=smutard::Preferences::load(settings);
         require(prefs.renderer==expected && disk.renderer==(sw?"software":"opengl"),"renderer");
@@ -125,12 +127,45 @@ int poll(SDL_Event *event, Page page, int choice, const smutard::Preferences &pr
         ++step;
         sent=true;
         return 1;
-    default:
+    case 15:
         require(page==Page::Play && std::abs(saved.yaw-view.yaw)>.01,"mouse ignored after resume");
-        sampleResources();
-        ++half;
-        step=0;
-        return poll(event,page,choice,prefs,window,backend,scene,view,world,game);
+        if (half >= 2*cycles-2) {
+            // Exercise held input in the last software and GL passes. Read
+            // actual rendered frames before and after the same-camera walk.
+            backend.captureRGB=&image;
+            ++step;
+            return 0;
+        }
+        break;
+    case 16:
+        require(!image.empty(),"missing frame before walk");
+        before=image;
+        backend.captureRGB=nullptr;
+        saved=view;
+        return key(SDLK_w);
+    case 17:
+        if (++walkFrames<18) return 0;
+        walkFrames=0;
+        backend.captureRGB=&image;
+        key(SDLK_w);
+        event->type=SDL_KEYUP;
+        return 1;
+    case 18: {
+        backend.captureRGB=nullptr;
+        require(std::hypot(view.x-saved.x,view.y-saved.y)>.05f,"W ignored after resume");
+        require(image.size()==before.size() && view.yaw==saved.yaw,"unexpected viewport or turn");
+        std::size_t changed=0;
+        for(std::size_t i=image.size()/2;i<image.size()*4/5;++i)
+            changed+=image[i]!=before[i];
+        require(changed>image.size()/100,"stale world after walk");
+        std::cout << expected << " walk changed " << changed << " RGB bytes\n";
+        break;
     }
+    default: throw std::runtime_error("Unexpected switch step");
+    }
+    sampleResources();
+    ++half;
+    step=0;
+    return poll(event,page,choice,prefs,window,backend,scene,view,world,game);
 }
 } // namespace videoStress

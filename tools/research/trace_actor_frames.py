@@ -106,12 +106,23 @@ def compare(rd,u,put,call,actor,player,moving,terrain,blank,wall,world,pos,stand
         u.reg_write(UC_X86_REG_EBP,stack+0x500)
         u.reg_write(UC_X86_REG_ESP,stack)
         start,end=(0x422042,0x4222bb) if rd else (0x41d008,0x41d2e9)
+        if mode == "--skull-chase":
+            # The getter has committed its movement, attack and clip. Stop before
+            # allocating a billboard, which can be off screen during an overtake.
+            end = 0x4220ea if rd else 0x41d0b0
+            u.emu_start(start,end,count=200000)
+            assert u.reg_read(UC_X86_REG_EIP)==end
+            return
         u.emu_start(start,end,count=200000)
         assert u.reg_read(UC_X86_REG_EIP)==end
         assert read(count,"I")==first+1 and read(count+4+4*first,"I")==target
         # Queue Z is negated at the top edge of these 100-unit sprites.
         return ((read(target+0x49,"I")-actor-sprites)//32,read(target+6,"i"),
                 read(target+14,"i"),-read(target+10,"i")-100)
+    if mode == "--skull-chase":
+        from trace_skull import compare as chase
+        return chase(rd,u,put,read,call,submit,camera,traversal,actor,player,moving,terrain,
+                     pos,idle,walk,melee,ranged,schedule,head,count)
     if mode == "--route-crossing":
         from trace_route_crossing import compare as crossing
         return crossing(stand, rd, u, put, read, call, submit, world, player, actor, moving, terrain,

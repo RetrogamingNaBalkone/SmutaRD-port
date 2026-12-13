@@ -5,7 +5,7 @@
 #include <sstream>
 #include <stdexcept>
 namespace smutard {
-const std::array<KeyAction, 22> actions{
+const std::array<KeyAction, 23> actions{
     {{"forward", "Вперёд", "Forward", &InputBindings::forward},
      {"back", "Назад", "Backward", &InputBindings::back},
      {"left", "Шаг влево", "Strafe left", &InputBindings::left},
@@ -27,7 +27,8 @@ const std::array<KeyAction, 22> actions{
      {"weapon6", "Оружие 6", "Weapon 6", nullptr, 5},
      {"weapon7", "Оружие 7", "Weapon 7", nullptr, 6},
      {"weapon8", "Оружие 8", "Weapon 8", nullptr, 7},
-     {"weapon9", "Оружие 9", "Weapon 9", nullptr, 8}}};
+     {"weapon9", "Оружие 9", "Weapon 9", nullptr, 8},
+     {"automap", "Карта", "Map", &InputBindings::automap}}};
 static void writeFile(const std::filesystem::path &path, const std::string &data) {
     std::filesystem::create_directories(path.parent_path());
     auto tmp = path;
@@ -53,6 +54,8 @@ Preferences Preferences::load(const std::filesystem::path &path) {
             p.language = v;
         if (k == "renderer" && (v == "software" || v == "opengl" || v == "gles2"))
             p.renderer = v;
+        if (k == "fullscreen")
+            p.fullscreen = v == "1";
         if (k == "music")
             p.music = v != "0";
         if (k == "mouse")
@@ -76,6 +79,7 @@ void Preferences::save(const std::filesystem::path &path) const {
     std::ostringstream s;
     s << "renderer " << (renderer == "gles2" ? "opengl" : renderer) << "\nresolution " << resolution << "\nvolume " << volume << "\nmusic "
       << music << "\nmouse " << mouse << "\nalways_run " << alwaysRun << "\n";
+    s << "fullscreen " << fullscreen << "\n";
     s << "language " << language << "\n";
     writeFile(path, s.str());
 }
@@ -92,7 +96,8 @@ void saveControls(const std::filesystem::path &path, const InputBindings &b) {
             s << name;
         s << "\n";
     }
-    s << "pad_use=" << SDL_GameControllerGetStringForButton(b.padUse)
+    s << "pad_map=" << SDL_GameControllerGetStringForButton(b.padMap) << "\n"
+      << "pad_use=" << SDL_GameControllerGetStringForButton(b.padUse)
       << "\npad_run=" << SDL_GameControllerGetStringForButton(b.padRun)
       << "\npad_fire=" << SDL_GameControllerGetStringForAxis(b.padFire)
       << "\nmouse_sensitivity=" << b.mouseSensitivity << "\nstick_sensitivity=" << b.stickSensitivity
@@ -171,6 +176,8 @@ std::vector<std::string> menuRows(Page p, bool ru, const Preferences &prefs, con
                                                  : "OpenGL"),
                 tr("Разрешение", "Resolution") + "  " + std::to_string(r.w) + "x" + std::to_string(r.h),
                 tr("Язык  Русский", "Language  English"),
+                tr("Режим экрана", "Display mode") + "  " +
+                    (prefs.fullscreen ? tr("Полный экран", "Fullscreen") : tr("Оконный", "Windowed")),
                 last};
     }
     case Page::Sound:

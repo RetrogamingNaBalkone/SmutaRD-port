@@ -65,7 +65,7 @@ def compare(rd):
         color=draw(fg,color)
         rgb=rgb565(color) if rd else tuple(4*c for c in palette[3*color:3*color+3])
         for api in range(3):
-            path=f"research/evidence/effects/projection/{game}-blend-{api}-0-{layer}.bmp"
+            path=f"research/evidence/effects/projection/{game}-blend-{api}-0-{layer}.png"
             actual=Image.open(path).convert("RGB").getpixel((320,240))
             assert actual==rgb,(game,api,layer,color,rgb,actual)
     for row in rows:

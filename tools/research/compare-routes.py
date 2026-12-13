@@ -22,7 +22,7 @@ def compare(name, count, drops, doors, groups):
     errors = {}
     for line in lines:
         frame = int(line.split()[0])
-        sw, gl, es = [read(p / f"{frame}.bmp") for p in paths]
+        sw, gl, es = [read(p / f"{frame}.png") for p in paths]
         assert sw.getbbox() and gl.getbbox(), (name, frame, "blank")
         assert not ImageChops.difference(gl, es).getbbox(), (name, frame, "GL vs ES")
         errors[frame] = sum(ImageStat.Stat(ImageChops.difference(sw, gl)).mean) / 3

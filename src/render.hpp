@@ -101,7 +101,10 @@ struct View {
         aimPitch = std::floor(half * .5f) * .01745329252f;
     }
 };
+int saveCapture(SDL_Surface *, const std::string &, std::vector<unsigned char> *rgb = nullptr);
 struct Backend {
+    std::vector<unsigned char> *captureRGB = nullptr;
+    bool vsync = false;
     virtual ~Backend() = default;
     virtual int height() const = 0;
     virtual void draw(const Scene &, const View &, const std::string &capture) = 0;
