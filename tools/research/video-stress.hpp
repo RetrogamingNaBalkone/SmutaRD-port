@@ -1,5 +1,5 @@
 // Included by check-menu.cpp on Windows. The window stays hidden. Queue SDL
-// focus and mouse events against each replacement window, never the desktop.
+// focus and mouse events against the same window, never the desktop.
 namespace videoStress {
 using Page = smutard::Page;
 int cycles, half, step, walkFrames;
@@ -73,8 +73,7 @@ int poll(SDL_Event *event, Page page, int choice, const smutard::Preferences &pr
     }
     if (step==6 || step==8) {
         const int index=step==6 ? (sw?2:1) : (sw?1:2);
-        if (step==6) require(id!=oldWindow && !SDL_GetWindowFromID(oldWindow),"renderer window lifetime");
-        else require(id==oldWindow,"resolution replaced focused window");
+        require(id==oldWindow,"video change replaced focused window");
         oldWindow=id;
         const auto disk=smutard::Preferences::load(settings);
         require(prefs.renderer==expected && disk.renderer==(sw?"software":"opengl"),"renderer");
@@ -105,7 +104,8 @@ int poll(SDL_Event *event, Page page, int choice, const smutard::Preferences &pr
         require(id==oldWindow && world.frontend->translated==sw && prefs.language==language &&
                 smutard::Preferences::load(settings).language==language,"language switch");
         const auto rows=smutard::menuRows(page,russian,prefs,{},false,false,choice,true,true);
-        auto expectedMenu=world.frontend->options(smutard::menuTitle(page,russian),rows,choice);
+        auto expectedMenu=world.frontend->options(smutard::menuTitle(page,russian),rows,choice,-1,
+            smutard::menuHint(page,choice,russian,game.rules));
         require(scene.overlay && scene.overlay->pixels==expectedMenu.pixels,"stale graphics menu");
         return key(SDLK_ESCAPE);
     }

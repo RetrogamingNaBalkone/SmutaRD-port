@@ -9,12 +9,14 @@ namespace smutard {
 struct Frontend {
     Texture title;
     void setLanguage(std::string code); // auto uses the original language for each game.
+    Texture fpsLabel(unsigned fps, int scale) const;
     Texture scaledSight(int width, int height, float scale) const;
     void drawAttempt(Texture &hud, int number) const;
     void drawResult(Texture &hud, bool final, int minutes, int kills, int total) const;
     Texture menu(int selected, bool pause = false) const;
     Texture difficulty(int choice) const; // Smuta, zero-based menu selection.
-    Texture options(const std::string &heading, const std::vector<std::string> &rows, int selected) const;
+    Texture options(const std::string &heading, const std::vector<std::string> &rows, int selected, int scrollAnchor = -1,
+                    std::string_view hint = {}) const;
     struct OptionHit {
         int row = -1;
         bool activate = false;

@@ -221,6 +221,34 @@ static void checkDiagonalAim(const std::filesystem::path &data, bool rd) {
         if (game.shotEvents.size() != 1 || std::abs(game.shotEvents[0].dz - expected) > .0001f)
             throw std::runtime_error("Wrong diagonal target elevation or range: rd=" + std::to_string(rd) + " short=" + std::to_string(shortRange) + " expected=" + std::to_string(expected) + " actual=" + (game.shotEvents.empty() ? "missing" : std::to_string(game.shotEvents[0].dz)));
     }
+    type.singleStep = false;
+    for (int sign : {-1, 1}) {
+        const int targetAngle = sign * (rd ? 19 : 27);
+        set.items[0].baseZ = world.cells[5*world.width+5].floor = .25f + sign;
+        for (auto mode : {VerticalAim::Original, VerticalAim::Unlimited, VerticalAim::Off}) {
+            for (bool charge : {false,true}) for (bool blocked : {false,true}) {
+                world.cells[4*world.width+4].sightFlags = blocked ? 0 : 16;
+                for (int manual : {targetAngle - sign*29, targetAngle - sign*30, -sign*33}) {
+                    Gameplay game(world);
+                    game.rules.verticalAim = mode;
+                    game.rules.poleaxeCharge = charge;
+                    game.weapon = 1;
+                    game.ammo[1] = 5;
+                    eye.setHorizon(0, 480, manual*2);
+                    game.update(world, eye, fire, .055f);
+                    if (game.ammo[1] != (charge ? 4 : 5))
+                        throw std::runtime_error("Aim mode changed poleaxe charge");
+                    const bool correct = !blocked && (mode == VerticalAim::Unlimited ||
+                        (mode == VerticalAim::Original && std::abs(targetAngle - manual) < 30));
+                    const float expected = std::sin(((correct ? targetAngle : manual)-1)*.01745329252f);
+                    if (game.shotEvents.size()!=1 || std::abs(game.shotEvents[0].dz-expected)>.0001f)
+                        throw std::runtime_error("Vertical aim mode " + std::to_string(int(mode)) +
+                            " manual " + std::to_string(manual) + " blocked " + std::to_string(blocked));
+                }
+            }
+        }
+    }
+
 }
 
 // Input in original world units. Keep the camera and the player's object

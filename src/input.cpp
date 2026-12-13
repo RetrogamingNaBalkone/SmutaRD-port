@@ -90,6 +90,7 @@ void Input::observeController(const SDL_Event &event) {
 }
 
 void Input::captureMouse() {
+    carryX_ = carryY_ = driftX_ = 0;
     SDL_SetRelativeMouseMode(focused_ && mouseLook_ ? SDL_TRUE : SDL_FALSE);
     mouseX_ = mouseY_ = 0.0;
 }
@@ -188,22 +189,15 @@ void Input::readBindings(const std::filesystem::path &file) {
     bindings = options;
 }
 
-void Input::attachWindow(SDL_Window *window) {
-    window_ = window;
-    windowId_ = SDL_GetWindowID(window);
-    focused_ = (SDL_GetWindowFlags(window) & SDL_WINDOW_INPUT_FOCUS) != 0;
-    clearTransient();
-    captureMouse();
-}
-
 void Input::setMouseLook(bool enabled) {
     mouseLook_ = enabled;
     captureMouse();
 }
 
-void Input::centerView() { horizon_ = aimHalfDegrees_ = 0.0; }
+void Input::centerView() { restoreLook(0, 0); }
 
 void Input::clearTransient() {
+    carryX_ = carryY_ = driftX_ = 0;
     keys_.fill(false);
     keyboardMovement_ = false;
     firePressed_ = triggerPressed_ = padUsePressed_ = usePressed_ = mouseFire_ = false;
@@ -373,16 +367,40 @@ InputFrame Input::sample(float elapsedSeconds, int renderHeight, bool allowLook)
         }
 
         if (allowLook) {
+            // Share small relative movements across two frames. Limit the
+            // deferred turn on flicks and fade out the delay at low FPS.
+            const double weight = std::clamp(1.0 - 30.0 * dt, 0.0, 0.5);
+            auto smooth = [weight](double motion, double &carry) {
+                const double next = std::clamp(weight * motion, -2.0, 2.0);
+                const double result = motion + carry - next;
+                carry = next;
+                return result;
+            };
+            double dx = smooth(mouseX_, carryX_);
+            const double dy = smooth(mouseY_, carryY_);
+            // Absorb one count of lateral wobble during near-vertical look.
+            // A sustained diagonal passes through once the buffer fills.
+            const bool vertical = std::abs(dy) >= 2 * std::abs(dx) && dy != 0;
+            const bool tail = !mouseX_ && !mouseY_ && driftX_ && dx;
+            if (std::abs(dx) <= 1 && (vertical || tail)) {
+                const double total = driftX_ + dx;
+                driftX_ = std::clamp(total, -1.0, 1.0);
+                dx = total - driftX_;
+            } else {
+                driftX_ = 0;
+            }
             frame.yawRate = 2.8f * (look.x * bindings.stickSensitivity +
                                     key(bindings.lookRight) - key(bindings.lookLeft));
             frame.yawDelta =
-                static_cast<float>(mouseX_ * 0.0025 * bindings.mouseSensitivity) + dt * frame.yawRate;
+                static_cast<float>(dx * 0.0025 * bindings.mouseSensitivity) + dt * frame.yawRate;
             const float verticalRate =
                 key(bindings.lookUp) - key(bindings.lookDown) - look.y * bindings.stickSensitivity;
-            const double delta = renderHeight * (0.65 * dt * verticalRate - mouseY_ * 0.0015 * bindings.mouseSensitivity);
+            const double delta = renderHeight * (0.65 * dt * verticalRate - dy * 0.0015 * bindings.mouseSensitivity);
             horizon_ += delta;
             // Keep fractional SDL motion but apply the two original limits independently.
             aimHalfDegrees_ = std::clamp(aimHalfDegrees_ + delta * 5 / std::max(renderHeight/40,1), -66., 66.);
+        } else {
+            carryX_ = carryY_ = driftX_ = 0;
         }
         const bool trigger = pad_ && SDL_GameControllerGetAxis(pad_, bindings.padFire) > triggerThreshold;
         if (!trigger) suppressTrigger_ = false;

@@ -44,6 +44,8 @@ def build(llvm, sdk, jobs, stage):
         "licenses/SDL2.txt": sdk / "LICENSE.txt",
         "licenses/LLVM.txt": llvm / "LICENSE.TXT",
     }
+    for name in ("Rubik-OFL.txt", "RuslanDisplay-OFL.txt"):
+        files["licenses/" + name] = ROOT / "third_party/menu" / name
     for name in ("LICENSE.stb", "LICENSE.miniaudio"):
         files["licenses/" + name] = ROOT / "third_party/audio" / name
     for name in ("COPYING", "COPYING.MinGW-w64-runtime.txt", "COPYING.MinGW-w64.txt",

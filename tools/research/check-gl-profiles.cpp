@@ -19,7 +19,7 @@ static std::unique_ptr<Backend> probeGL(SDL_Window *w, const Scene &scene, bool 
 
 static int pollMenu(SDL_Event *event) {
     constexpr auto enter = SDL_SCANCODE_RETURN, down = SDL_SCANCODE_DOWN;
-    constexpr SDL_Scancode keys[]{enter, down, down, down, enter,
+    constexpr SDL_Scancode keys[]{down, down, down, enter,
                                   enter, SDL_SCANCODE_RIGHT, down, SDL_SCANCODE_LEFT, SDL_SCANCODE_UP,
                                   SDL_SCANCODE_LEFT, SDL_SCANCODE_RIGHT, SDL_SCANCODE_ESCAPE,
                                   SDL_SCANCODE_ESCAPE, SDL_SCANCODE_ESCAPE};

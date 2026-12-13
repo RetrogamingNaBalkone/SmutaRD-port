@@ -322,6 +322,15 @@ bool Audio::music(const fs::path &dir, bool rd, int level) {
     if (!available())
         return false;
     auto track = rd ? nullptr : musicTrack(dir, level);
+    if (rd && level == 0) {
+        for (const auto *name : {"menu.ogg", "menu.flac"}) {
+            auto candidate = std::make_unique<Track>();
+            if (candidate->compressed(dir / "CD" / name)) {
+                track = std::move(candidate);
+                break;
+            }
+        }
+    }
     const bool playing = track != nullptr;
     SDL_LockAudioDevice(state_->device);
     state_->track.swap(track);

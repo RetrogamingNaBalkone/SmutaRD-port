@@ -51,7 +51,7 @@ void imageFile(Texture picture, const std::string &id) {
 }
 void menu(Frontend &ui, const std::string &game) {
     for (const auto &entry : std::map<P,std::string>{
-        {P::Menu,"main"},{P::Pause,"pause"},{P::Games,"games"},{P::Settings,"settings"},
+        {P::Menu,"main"},{P::Pause,"pause"},{P::Settings,"settings"},
         {P::Graphics,"graphics"},{P::Sound,"sound"},{P::Controls,"controls"},
         {P::Keys,"keys"},{P::Gameplay,"gameplay"}}) {
         const auto page=entry.first;
@@ -67,7 +67,7 @@ void menu(Frontend &ui, const std::string &game) {
                 prefs.resolution=5;
             }
             auto rows=[&](bool ru) {
-                auto values=menuRows(page,ru,prefs,{},alt,false,0,alt,alt);
+                auto values=menuRows(page,ru,prefs,{},alt,false,0,ui.raisingDead,alt);
                 if (page==P::Keys && alt) {
                     for (int i=0;i<int(actions.size());++i)
                         values[i]=menuRows(page,ru,prefs,{},true,true,i,true,true).at(i);
@@ -77,10 +77,18 @@ void menu(Frontend &ui, const std::string &game) {
                 for (auto &row:values) {
                     auto text=displayText(row,1000);
                     glyphs(ui,text,prefix);
-                    check(text.size()<=35,prefix+" long row "+row);
+                    check(text.size()<=46,prefix+" long row "+row);
                 }
                 if (!alt)
-                    imageFile(ui.options(menuTitle(page,ru),values,0),prefix+(ru?".ru":".en"));
+                    imageFile(ui.options(menuTitle(page,ru),values,0,-1,menuHint(page,0,ru,prefs.rules[ui.raisingDead])),prefix+(ru?".ru":".en"));
+                if (page == P::Gameplay && !alt) {
+                    for (int i=0; i<3; ++i) {
+                        prefs.rules[ui.raisingDead].verticalAim=VerticalAim(i);
+                        const auto list=menuRows(page,ru,prefs,{},false,false,2,ui.raisingDead,true);
+                        imageFile(ui.options(menuTitle(page,ru),list,2,-1,menuHint(page,2,ru,prefs.rules[ui.raisingDead])),
+                                  prefix+std::to_string(i)+(ru?".ru":".en"));
+                    }
+                }
                 return values;
             };
             auto r=rows(true), e=rows(false);

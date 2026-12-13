@@ -213,8 +213,9 @@ std::shared_ptr<Frontend> makeFrontend(bool rd, Bytes levelPalette, const std::s
     ui->cursor = image(resource("CURSOR_SP"), rd, palette, true);
     if (!rd)
         ui->difficultyRows = image(resource("UROVEN_SP"), false, palette, true);
-    if (rd)
+    if (rd) {
         ui->hudFont = image(resource("FONT1"), rd, palette, true);
+    }
     ui->hudBits = std::string(resource("FONT8"));
     if ((rd && (ui->hudFont.width < 390 || ui->hudFont.height < 260)) || ui->hudBits.size() < 256 * 8)
         throw std::runtime_error("Incomplete HUD font");
@@ -228,6 +229,16 @@ void Frontend::setLanguage(std::string code) {
     if (code != "auto" && code != "ru" && code != "en")
         throw std::invalid_argument("Unknown language: " + code);
     translated = (code == "ru" && raisingDead) || (code == "en" && !raisingDead);
+}
+
+Texture Frontend::fpsLabel(unsigned fps, int scale) const {
+    const std::wstring text = L"FPS " + (fps ? std::to_wstring(fps) : L"--");
+    Texture out;
+    out.width = (int(text.size()) * 8 + 4) * scale;
+    out.height = 12 * scale;
+    out.pixels.assign(out.width * out.height, 0xff101010u);
+    label(out, hudBits, 2 * scale, 2 * scale, scale, text, 0xfff0f0f0u, false);
+    return out;
 }
 
 Texture Frontend::menu(int selected, bool pause) const {
@@ -266,6 +277,12 @@ Texture Frontend::difficulty(int choice) const {
     Texture out = title;
     if (raisingDead)
         return out;
+    const int top = 50 + 23 * std::clamp(choice, 0, 2);
+    for (int y = top; y < top + 23; ++y)
+        for (int x = 70; x < std::min(out.width, 95 + difficultyRows.width); ++x) {
+            auto &pixel = out.pixels[y * out.width + x];
+            pixel = 0xff000000u | (((pixel & 0xfefefeu) >> 1) + 0x482419u);
+        }
     if (translated) {
         for (int i = 0; i < 3; ++i)
             label(out, hudBits, 95, 55 + i * 23, 2, difficultyLabels[i]);
@@ -296,41 +313,113 @@ Frontend::OptionHit Frontend::optionAt(int logicalX, int logicalY, int selected,
     return {b.first + row, true};
 }
 
+namespace {
+struct MenuGlyph {
+    int advance, left, top, width, height;
+    const char *coverage;
+};
+#include "../third_party/menu/glyphs.inc"
+
+const MenuGlyph &menuGlyph(bool rd, wchar_t ch) {
+    int index = ch >= 32 && ch <= 126 ? ch - 32 :
+                ch >= L'А' && ch <= L'я' ? 95 + ch - L'А' :
+                ch == L'Ё' ? 159 : ch == L'ё' ? 160 : ch == L'°' ? 161 : '?' - 32;
+    return rd ? rdGlyphs[index] : smutaGlyphs[index];
+}
+
+int menuWidth(bool rd, std::wstring_view text) {
+    int width = 0;
+    for (auto ch : text) width += menuGlyph(rd, ch).advance;
+    return width;
+}
+
+// Composite the bitmap coverage directly into the cached, opaque menu.
+void menuText(Texture &out, bool rd, int x, int baseline, int limit, std::wstring_view text,
+              unsigned ink, int percent = 100) {
+    const int width = menuWidth(rd, text);
+    if (!width || limit <= 0) return;
+    const int span = std::min(limit, width * percent / 100);
+    auto scaleX = [&](int v) { return (v * span + width / 2) / width; };
+    for (int shadow = 1; shadow >= 0; --shadow) {
+        int pen = 0;
+        for (auto ch : text) {
+            const auto &g = menuGlyph(rd, ch);
+            const int left = scaleX(pen + g.left);
+            const int w = scaleX(pen + g.left + g.width) - left;
+            pen += g.advance;
+            const int h = (g.height * percent + 50) / 100;
+            for (int j = 0; j < h; ++j) {
+                const int y = baseline + g.top * percent / 100 + j + shadow * 2;
+                if (y < 0 || y >= out.height) continue;
+                for (int i = 0; i < w; ++i) {
+                    const int px = x + left + i + shadow;
+                    if (px < 0 || px >= out.width) continue;
+                    const char c = g.coverage[(j * g.height / h) * g.width + i * g.width / w];
+                    if (c == '0') continue;
+                    const unsigned alpha = (c <= '9' ? c-'0' : c-'a'+10) * 17;
+                    const unsigned color = shadow ? 0x210504 : ink;
+                    auto &dst = out.pixels[y * out.width + px];
+                    auto blend = [&](unsigned mask) {
+                        return ((((color & mask) * alpha + (dst & mask) * (256-alpha)) >> 8) & mask);
+                    };
+                    dst = 0xff000000u | blend(0xff00ff) | blend(0x00ff00);
+                }
+            }
+        }
+    }
+}
+} // namespace
+
 Texture Frontend::options(const std::string &heading, const std::vector<std::string> &rows,
-                          int selected) const {
-    Texture out = title;
-    const int count = static_cast<int>(rows.size());
-    const auto b = layout(out.width, out.height, selected, count);
-    const int s = b.scale, top = b.y - 20 * s;
-    const int bottom = std::min(out.height, b.y + b.rowHeight * std::min(b.capacity, count) + 3 * s);
-    // Keep the title and the figures visible behind a darkened menu panel.
+                          int selected, int scrollAnchor, std::string_view hint) const {
+    // Double Smuta's 320x200 background for lettering. Hit tests stay in title coordinates.
+    Texture out;
+    out.width = 640;
+    out.height = raisingDead ? 480 : 400;
+    out.pixels.resize(out.width * out.height);
+    blit(out, title, 0, 0, title.width, title.height, 0, 0, out.width, out.height);
+    const bool rd = raisingDead;
+    const int count = int(rows.size());
+    const auto b = layout(out.width, out.height, scrollAnchor < 0 ? selected : scrollAnchor, count);
+    const int top = b.y - 40, end = b.y + b.rowHeight * std::min(b.capacity, count);
+    const int bottom = std::min(out.height, end + (hint.empty() ? 6 : 68));
+    const unsigned gold = rd ? 0xffc49a : 0xffd379;
+    const unsigned ink = rd ? 0xffe6da : 0xf6dfb1;
+    const unsigned edge = rd ? 0xc53522 : 0xa97736;
     for (int y = top; y < bottom; ++y)
         for (int x = b.x; x < b.x + b.width; ++x) {
             auto &p = out.pixels[y * out.width + x];
-            const bool focus = y >= b.y && b.first + (y - b.y) / b.rowHeight == selected;
-            p = 0xff000000u | (((p & 0xfcfcfcu) >> 2) + (focus ? 0x482419u : 0x0c0806u));
+            const bool focus = y >= b.y && y < end && b.first + (y - b.y) / b.rowHeight == selected;
+            const bool line = y == top || y == bottom-1 || y == b.y-2 || (!hint.empty() && y == end+3);
+            const unsigned tint = focus ? (rd ? 0x8c180e : 0x722012) : (rd ? 0x100b0b : 0x120b06);
+            p = 0xff000000u | (line ? edge : ((p & 0xf8f8f8u) >> 3) + tint);
         }
-    label(out, hudBits, b.x + 6 * s, top + 4 * s, s, displayText(heading, (b.width / s - 24) / 8),
-          0xffffde9du);
-    const int maxChars = (b.width / s - 22) / 8;
-    for (int i = 0; i < b.capacity && b.first + i < count; ++i) {
-        const int row = b.first + i;
-        const int y = b.y + i * b.rowHeight;
-        if (row == selected) {
-            blit(out, cursor, 0, 0, cursor.width, cursor.height, b.x + s, y + s, 11 * s, 12 * s);
-        }
-        auto text = displayText(rows[row], maxChars);
-        // Keep values in one column, leaving long bindings room on the left.
+    menuText(out,rd,b.x+14,top+28,b.width-44,displayText(heading,80),gold,117);
+    for (int i = 0; i < b.capacity && b.first+i < count; ++i) {
+        const int row = b.first+i, y = b.y+i*b.rowHeight;
+        if (row == selected)
+            blit(out,cursor,0,0,cursor.width,cursor.height,b.x+3,y+2,22,24);
+        auto text = displayText(rows[row],100);
         const auto split = text.find(L"  ");
-        if (split != std::wstring::npos && text.size() < size_t(maxChars))
-            text.insert(split, maxChars - text.size(), L' ');
-        label(out, hudBits, b.x + 15 * s, y + 3 * s, s, text,
-              row == selected ? 0xffffe8b3u : 0xffe6d9c8u);
+        const int left = b.x+31, right = b.x+b.width-26;
+        int available = right-left;
+        if (split != std::wstring::npos) {
+            const auto value = text.substr(split+2);
+            const int w = std::min(menuWidth(rd,value),available*2/5);
+            menuText(out,rd,right-w,y+21,w,value,gold);
+            available -= w+15;
+            text.resize(split);
+        }
+        menuText(out,rd,left,y+21,available,text,row == selected ? 0xffffff : ink);
     }
-    if (b.first > 0)
-        label(out, hudBits, b.x + b.width - 10 * s, top + 4 * s, s, L"^", 0xffeed394u);
-    if (b.first + b.capacity < count)
-        label(out, hudBits, b.x + b.width - 10 * s, bottom - 10 * s, s, L"v", 0xffeed394u);
+    if (b.first > 0) menuText(out,rd,b.x+b.width-22,top+29,20,L"^",gold);
+    if (b.first+b.capacity < count) menuText(out,rd,b.x+b.width-22,end-5,20,L"v",gold);
+    for (int line = 0; !hint.empty() && line < 2; ++line) {
+        const auto split = hint.find('\n');
+        menuText(out,rd,b.x+14,end+28+line*25,b.width-28,displayText(hint.substr(0,split),100),gold,90);
+        if (split == std::string_view::npos) break;
+        hint.remove_prefix(split+1);
+    }
     return out;
 }
 
@@ -437,7 +526,7 @@ Texture Frontend::hud(int health, int ammo, int width, int height, std::string_v
         const int base = int(height - 200 * double(sy));
         const int top = int(base + 188 * double(sy));
         strip(std::to_wstring(std::max(0, health)), 4, 10, top, 0);
-        strip(std::to_wstring(std::max(0, ammo)), 4, 290, top, 0);
+        if (ammo >= 0) strip(std::to_wstring(ammo), 4, 290, top, 0);
         if (!notice.empty()) {
             auto text = noticeText(notice, !translated);
             if (text.size() > 38) text.resize(38);
@@ -491,7 +580,7 @@ Texture Frontend::hud(int health, int ammo, int width, int height, std::string_v
         blit(out, line, 0, 0, line.width, line.height, left, top, width, line.height * height / baseH);
     }
     number(health, 40, 440);
-    number(ammo, 520, 440);
+    if (ammo >= 0) number(ammo, 520, 440);
     return out;
 }
 
@@ -507,12 +596,13 @@ bool Automap::needsRedraw(const World &world, const Gameplay &game) {
     }
     const int time = game.elapsedMinutes();
     if (!changed && minutes == time && kills == game.kills && keys == game.keys &&
-        ammo == game.ammo && capacity == game.capacity && owned == game.owned)
+        poleaxeCharge == game.rules.poleaxeCharge && ammo == game.ammo && capacity == game.capacity && owned == game.owned)
         return false;
     changed = false;
     minutes = time;
     kills = game.kills;
     keys = game.keys;
+    poleaxeCharge = game.rules.poleaxeCharge;
     ammo = game.ammo;
     capacity = game.capacity;
     owned = game.owned;
@@ -620,6 +710,7 @@ Texture Automap::draw(const World &world, const Gameplay &game, const View &view
         const int y = 180+24*(i-1);
         const auto color = game.owned[i] ? ink : muted;
         text(y,ru ? names[i] : english[i],color);
+        if (game.rules.freePoleaxe(i) && game.owned[i]) continue;
         const auto count = game.owned[i] ? ratio(game.ammo[i],game.capacity[i]) : L"-";
         label(out,ui.hudBits,632-16*int(count.size()),y,2,count,color,false);
     }

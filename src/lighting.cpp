@@ -9,6 +9,16 @@ unsigned byte(std::string_view bytes, std::size_t offset) {
     return static_cast<unsigned char>(bytes[offset]);
 }
 } // namespace
+const std::array<Shade565, 33> shades565 = [] {
+    std::array<Shade565, 33> table{};
+    for (unsigned level = 0; level <= 32; ++level)
+        for (unsigned value = 0; value < 256; ++value) {
+            table[level].rb[value] = expand5(((value * 31 + 127) / 255 * level) >> 5);
+            table[level].green[value] = expand6(((value * 63 + 127) / 255 * level) >> 5);
+        }
+    return table;
+}();
+
 Lighting Lighting::load(bool rd, int edge, int step, int side, std::string_view table,
                         std::string_view palette) {
     if (step < 1 || side < 1 || edge < 0 || table.size() != 0x16000)
@@ -73,17 +83,4 @@ int Lighting::level(float depth, bool horizontal) const {
     return 31 - (d - edge) / step;
 }
 
-std::uint32_t Lighting::shade(std::uint32_t color, std::uint8_t index, int lightLevel) const {
-    if (color >> 24 == 0)
-        return 0;
-    if (indexed)
-        return lut[256 * std::clamp(lightLevel, 0, 31) + index];
-    const unsigned factor = unsigned(std::clamp(lightLevel, 0, 32));
-    const auto channel = [factor](unsigned value, unsigned maxValue) {
-        const unsigned bits = (value * maxValue + 127) / 255;
-        const unsigned shaded = (bits * factor) >> 5;
-        return maxValue == 31 ? expand5(shaded) : expand6(shaded);
-    };
-    return argb(channel((color >> 16) & 255, 31), channel((color >> 8) & 255, 63), channel(color & 255, 31));
-}
 } // namespace smutard

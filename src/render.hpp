@@ -23,6 +23,7 @@ struct Material {
     std::vector<Vertex> triangles;
     std::vector<std::uint8_t> indices;
     int scrollFlags = 0;
+    bool opaqueWall = false;
     std::array<float, 2> scroll(int frame, bool rd) const {
         if (!scrollFlags || !frame) return {};
         const int steps = rd ? 30 : 12;
@@ -38,9 +39,19 @@ inline std::uint32_t damageColor(std::uint32_t pixel) {
     unsigned r = (pixel >> 18) & 63, g = (pixel >> 10) & 63, b = (pixel >> 2) & 63;
     return 0xff000000u | (std::min(63u, r + r / 2) << 18) | ((g - g / 4) << 10) | ((b - b / 4) << 2);
 }
+// makeScene emits quads in map order, interleaving walls and planes.
+// Prefix counts let both the combined and split draw lists skip columns.
+struct StaticRow {
+    static constexpr int block = 4;
+    static constexpr int columns = 64 / block;
+    int y;
+    struct Offset { unsigned faces, planes; };
+    std::array<Offset, columns + 1> offsets;
+};
 struct Scene {
     bool damageFlash = false;
     std::vector<Material> materials;
+    std::vector<std::vector<StaticRow>> staticRows;
     size_t dynamicStart = 0, spriteStart = 0;
     std::vector<int> doorMaterials;
     struct Billboard {
@@ -61,12 +72,15 @@ struct Scene {
     bool hasBlends = false;
     void sortBillboards();
     const smutard::Texture *overlay = nullptr;
+    bool opaqueOverlay = false;
     unsigned overlayRevision = 0;
     smutard::Texture hand{};
     SDL_Rect handRect{};
     unsigned handRevision = 0;
     bool handOffsets = false;
     int handFrame = -1, handHeight = 0, handShift = 0;
+    const smutard::Texture *fps = nullptr;
+    unsigned fpsRevision = 0;
     const smutard::Texture *sight = nullptr;
     unsigned sightRevision = 0;
     SDL_Rect sightRect(int width, int height) const {

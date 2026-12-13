@@ -1,4 +1,5 @@
 ﻿#pragma once
+#include "game_rules.hpp"
 #include <cstdint>
 #include <functional>
 #include <optional>
@@ -23,6 +24,9 @@ struct Shot {
 };
 
 struct Gameplay {
+    GameRules rules;
+    bool hasCharge(int id) const { return ammo[id] > 0 || rules.freePoleaxe(id); }
+    int displayedAmmo() const { return rules.freePoleaxe(weapon) ? -1 : ammo[weapon]; }
     int health = 100, maxHealth = 100, weapon = 0, keys = 0;
     static constexpr int levelLives = 5;
     int lives = levelLives;

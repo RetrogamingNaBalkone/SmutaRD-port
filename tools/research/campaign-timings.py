@@ -7,7 +7,57 @@ from pathlib import Path
 
 def percentiles(values):
     ordered = sorted(values)
-    return "/".join(f"{ordered[ceil(q * len(values)) - 1]:.3f}" for q in (.5, .95, .99))
+    return "/".join(f"{ordered[ceil(q * len(ordered)) - 1]:.3f}" for q in (.5, .95, .99))
+
+
+def report_stages(folder, scale):
+    stages = ("clear", "geometry", "planes", "walls", "triangles", "submit",
+              "sprites", "overlay", "present", "sync")
+    pixels = ("planePixels", "wallPixels")
+    samples = {field: [] for field in stages + pixels}
+    with (folder / "stages.csv").open(newline="") as stream, (folder / "timings.csv").open(newline="") as times:
+        rows = csv.DictReader(stream)
+        counters = ("planeRejected", "wallRejected", "writes", "overwrites")
+        if "writes" in rows.fieldnames:
+            samples.update({field: [] for field in counters})
+        for phase, level, cursor, _, draw in csv.reader(times):
+            if phase in ("frequency", "load"):
+                continue
+            row = next(rows, None)
+            if not row or (row["phase"], row["level"], row["cursor"]) != (phase, level, cursor):
+                raise ValueError(f"Unmatched stage sample at {level}/{cursor}")
+            if sum(int(row[key]) for key in stages) != int(draw):
+                raise ValueError(f"Stage durations do not cover draw at {level}/{cursor}")
+            if phase == "play":
+                for field in samples:
+                    samples[field].append(int(row[field]))
+        if next(rows, None) is not None:
+            raise ValueError("Unexpected extra stage sample")
+    if "writes" in samples:
+        print("Instrumented pixel counts, exclude this run from timing comparisons")
+        for surface in ("plane", "wall"):
+            tested = sum(samples[surface + "Pixels"])
+            if tested:
+                rejected = sum(samples[surface + "Rejected"])
+                if not 0 <= rejected <= tested:
+                    raise ValueError("Invalid depth test counts")
+                print(surface, tested, "tests,", rejected, f"rejected ({100 * rejected / tested:.1f}%)")
+        writes, overwrites = sum(samples["writes"]), sum(samples["overwrites"])
+        if writes:
+            print(writes, "writes,", overwrites, f"overwrites ({100 * overwrites / writes:.1f}%)")
+    draws = [sum(row) for row in zip(*(samples[key] for key in stages))]
+    total = sum(draws)
+    slow = sorted(range(len(draws)), key=draws.__getitem__, reverse=True)[:ceil(len(draws) * .05)]
+    slow_total = sum(draws[i] for i in slow)
+    for field in stages:
+        ticks = samples[field]
+        if any(ticks):
+            share = 100 * sum(ticks[i] for i in slow) / slow_total
+            print(field, percentiles(t * scale for t in ticks),
+                  f"ms, {100 * sum(ticks) / total:.1f}% of draw time, {share:.1f}% in slowest 5%")
+    for field in pixels:
+        if any(samples[field]):
+            print(field, percentiles(samples[field]), "candidate pixels")
 
 
 def report(folder):
@@ -42,6 +92,8 @@ def report(folder):
     print(folder, commands, "commands,", results, "results")
     print("play", percentiles(frames), "prepare", percentiles(prepares), "draw", percentiles(draws),
           f"initial {loads[0]:.1f} max transition {max(loads[1:]):.1f} ms")
+    if (folder / "stages.csv").exists():
+        report_stages(folder, scale)
     memory = folder / "memory.csv"
     if memory.exists():
         with memory.open(newline="") as stream:

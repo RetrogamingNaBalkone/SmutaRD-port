@@ -1,5 +1,6 @@
 #include "sound-check.hpp"
 #include "../../src/gameplay.hpp"
+#include "../../src/frontend.hpp"
 #include "../../src/input.hpp"
 #include "../../src/scene.hpp"
 #include <algorithm>
@@ -29,6 +30,38 @@ static void inventory(World world, const View &view) {
     set.weaponCapacity[2] = 20;
     set.items = {pickupAt(set,view)};
     set.initialEnemyAliases.clear();
+    for (int reserve : {0, 1, 23}) {
+        Gameplay g(world);
+        g.rules.poleaxeCharge = false;
+        g.active[0] = false;
+        assert(!g.selectWeapon(1));
+        g.owned[1] = true;
+        g.ammo[1] = reserve;
+        g.cycleWeapon(1);
+        assert(g.weapon == 1 && g.displayedAmmo() < 0);
+        int strikes = 0;
+        for (int tick = 0; tick < 50; ++tick) {
+            InputFrame in;
+            in.fire = true;
+            g.update(world, view, in, .055f);
+            for (const auto &shot : g.shotEvents) if (!shot.hostile) ++strikes;
+            assert(g.weapon == 1 && g.ammo[1] == reserve);
+        }
+        assert(strikes >= 2);
+        g.rules.poleaxeCharge = true;
+        assert(g.displayedAmmo() == reserve);
+    }
+    {
+        const int w = rd ? 640 : 320, h = rd ? 480 : 200;
+        const auto hidden = world.frontend->hud(100, -1, w, h);
+        const auto visible = world.frontend->hud(100, 23, w, h);
+        assert(hidden.pixels != visible.pixels);
+        for (int y=0; y<h; ++y) for (int x=0; x<w; ++x) {
+            const int i=y*w+x;
+            if (x < w/2) assert(hidden.pixels[i] == visible.pixels[i]);
+            else assert(!hidden.pixels[i]);
+        }
+    }
     // Repeat pickup with the same capacity, reserve and health as trace-pickup.py.
     for (auto [kind,action] : {std::pair{10,52}, {3,52}, {3,62}, {3,0}}) {
         Gameplay g(world);

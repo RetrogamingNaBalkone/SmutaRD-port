@@ -208,7 +208,7 @@ int main(int argc,char **argv) {
                 events={focus,SDL_SCANCODE_W,SDL_SCANCODE_E,mouseDown,0,SDL_SCANCODE_ESCAPE,
                         -SDL_SCANCODE_W,-SDL_SCANCODE_E,mouseUp,down};
                 if(route==0) events.push_back(enter);
-                if(route==1) events.insert(events.end(),{down,down,enter,down,enter});
+                if(route==1) events.insert(events.end(),{down,down,enter,down,down,enter});
                 if(route==3) events={focus,SDL_SCANCODE_W,SDL_SCANCODE_E,mouseDown,0,
                                     -SDL_SCANCODE_W,-SDL_SCANCODE_E,mouseUp,enter,0,enter}; // Statistics, then Continue.
                 if(route>=5) {
@@ -219,10 +219,10 @@ int main(int argc,char **argv) {
                         events.insert(events.end(),{down,down,enter,0,down,enter,0,esc,0,esc,0,esc});
                     }
                     if(route==6) events.insert(events.end(),{down,enter});
-                    if(route==7) events.insert(events.end(),{down,down,down,enter,down,enter});
+                    if(route==7) events.insert(events.end(),{down,down,down,enter,down,down,enter});
                 }
                 const bool disk=route==2 || route==4 || route==8;
-                if(disk) events={focus,enter,down,enter,0,enter};
+                if(disk) events={focus,down,down,enter,0,enter};
                 Options o;
                 o.game=rd?"rd":"smuta";
                 o.data=std::filesystem::absolute(argv[1]);

@@ -202,7 +202,7 @@ int main(int argc,char **argv) {
                     const bool ru = lang == "ru";
                     const auto checkpoint = readCheckpoint(o.data/"user-data"/o.game/"checkpoint.txt",rd ? 11 : 10);
                     auto rows = smutard::menuRows(smutard::Page::Menu,ru,{}, {},disk || checkpoint.has_value(),
-                                                  false,0,true,true);
+                                                  false,0,rd,true);
                     nextScreen = world.frontend->options(smutard::menuTitle(smutard::Page::Menu,ru),rows,0);
                 }
                 if (run(o) || !finished || loads != 2) throw std::runtime_error("Transition failed");

@@ -31,16 +31,30 @@ Scene makeScene(const smutard::World &world) {
         scene.materials.push_back({t.width, t.height, t.pixels, {}, {}, t.scrollFlags});
     int fallback = int(scene.materials.size());
     scene.materials.push_back({1, 1, {0xff5d5147}, {}});
+    scene.staticRows.resize(scene.materials.size());
+    std::vector<StaticRow::Offset> totals(scene.materials.size());
     for (int row = 0; row < world.height; ++row)
         for (int col = 0; col < world.width; ++col) {
             const auto &cell = world.cells[row * world.width + col];
             if (cell.solid)
                 continue;
             float x = float(col), y = float(row);
+            auto surface = [&](int id, bool horizontal) -> Material & {
+                auto &rows = scene.staticRows.at(id);
+                auto &count = totals[id];
+                if (rows.empty() || rows.back().y != row) {
+                    rows.push_back({row,{}});
+                    rows.back().offsets.fill(count);
+                }
+                ++count.faces;
+                count.planes += horizontal;
+                rows.back().offsets[col / StaticRow::block + 1] = count;
+                return scene.materials[id];
+            };
             auto plane = [&](float z, int id) {
                 if (id < 0)
                     return;
-                auto &m = scene.materials.at(id);
+                auto &m = surface(id, true);
                 quad(m, {x, y, z, 0, 1}, {x + 1, y, z, 1, 1}, {x + 1, y + 1, z, 1, 0}, {x, y + 1, z, 0, 0});
             };
             plane(cell.floor, cell.floorTexture);
@@ -51,7 +65,7 @@ Scene makeScene(const smutard::World &world) {
                 auto wall = [&](float low, float high, int id, float pixelSize, Face face) {
                     if (high <= low || pixelSize <= 0)
                         return;
-                    auto &m = scene.materials.at(id < 0 ? fallback : id);
+                    auto &m = surface(id < 0 ? fallback : id, false);
                     // The original divides the full face height by the texture scale
                     // before extending step geometry to overlap neighbouring cells.
                     int rows = int(std::lround((high - low) * world.cellSide)) /
@@ -84,6 +98,15 @@ Scene makeScene(const smutard::World &world) {
             side(0, 1, x + 1, y + 1, x, y + 1);
             side(-1, 0, x, y + 1, x, y);
         }
+    for (auto &rows : scene.staticRows)
+        for (auto &row : rows)
+            for (int i = 1; i <= StaticRow::columns; ++i)
+                if (row.offsets[i].faces < row.offsets[i-1].faces)
+                    row.offsets[i] = row.offsets[i-1];
+    for (auto &material : scene.materials)
+        if (!material.triangles.empty())
+            material.opaqueWall = std::all_of(material.pixels.begin(), material.pixels.end(),
+                                               [](auto pixel) { return (pixel >> 24) == 255; });
     scene.dynamicStart = scene.materials.size();
     scene.doorMaterials.resize(world.textures.size(), -1);
     for (const auto &door : world.doors.panels) {

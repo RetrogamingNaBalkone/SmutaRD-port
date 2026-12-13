@@ -48,7 +48,7 @@ try {
         $root = New-MenuTestRoot
         & build/windows/check-menu.exe $root --pointer $game | Out-Host
         if ($LASTEXITCODE) { exit $LASTEXITCODE }
-        foreach ($row in 0,22,23) {
+        foreach ($row in 0,18,19) {
             $software = Get-FileHash -LiteralPath (Join-Path $root "software-$row.png")
             $hardware = Get-FileHash -LiteralPath (Join-Path $root "opengl-$row.png")
             if ($software.Hash -ne $hardware.Hash) { throw "$game binding screen differs at row $row" }

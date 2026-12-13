@@ -10,7 +10,7 @@ class Automap {
     std::vector<unsigned char> explored;
     float lastX = -1, lastY = -1, lastYaw = 0;
     unsigned revision = 0;
-    bool changed = true;
+    bool changed = true, poleaxeCharge = true;
     std::array<bool,256> passable{};
     std::array<int,10> ammo{}, capacity{};
     std::array<bool,10> owned{};

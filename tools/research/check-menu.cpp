@@ -140,14 +140,14 @@ std::filesystem::path captureRoot;
 
 void exercisePointer(bool rd) {
     const int page = rd ? 10 : 8;
-    steps.insert(steps.end(),{{P::Title,0,'a'},{P::Menu,0,'u'},{P::Menu,4,'u'},{P::Menu,3,'a'}});
+    steps.insert(steps.end(),{{P::Menu,0,'u'},{P::Menu,4,'u'},{P::Menu,3,'a'}});
     for (int pass=0; pass<2; ++pass) {
         if (pass) hardwareStart=steps.size();
         if (pass) steps.insert(steps.end(),{{P::Settings,2,'u'},{P::Settings,1,'u'},{P::Settings,0,'a'},
                                             {P::Graphics,0,'a'},{P::Graphics,0,'b'}});
         steps.insert(steps.end(),{
             {P::Settings,0,'d'},{P::Settings,1,'d'},{P::Settings,2,'a'},{P::Controls,0,'a'},
-            {P::Keys,0,'>'},{P::Keys,page,'<'},{P::Keys,0,'+'},{P::Keys,3,'-'},
+            {P::Keys,0,'h'},{P::Keys,page-1,'j'},{P::Keys,0,'>'},{P::Keys,page,'<'},{P::Keys,0,'+'},{P::Keys,3,'-'},
         });
         // Both renderers must include both edge pixels in the first row.
         steps.insert(steps.end(),{
@@ -168,6 +168,12 @@ void exercisePointer(bool rd) {
 }
 
 bool pointerEvent(SDL_Event &event, const Step &step, bool rd) {
+    if (step.key=='h' || step.key=='j') {
+        event.type=SDL_MOUSEMOTION;
+        event.motion.x=96;
+        event.motion.y=step.key=='h' ? (rd ? 215 : 212) : (rd ? 82 : 87);
+        return true;
+    }
     if (step.key=='^' || step.key=='w' || step.key=='+' || step.key=='-' || step.key=='!') {
         event.type=SDL_MOUSEWHEEL;
         event.wheel.y=step.key=='^' ? 1 : step.key=='!' ? -30 : step.key=='w' ? -1 : -3;
@@ -299,8 +305,7 @@ int lossEvent(SDL_Event &event,P page,int choice,bool rd,SDL_Window *window,
         nextFrame=true;
         return 1;
     };
-    if (page==P::Title) return press(SDL_SCANCODE_RETURN);
-    if (page==P::Menu && !deaths) return press(choice?SDL_SCANCODE_RETURN:SDL_SCANCODE_DOWN);
+    if (page==P::Menu && !deaths) return press(choice==2?SDL_SCANCODE_RETURN:SDL_SCANCODE_DOWN);
     if (page==P::AttemptStart) return 0;
     if (page==P::Attempt) {
         const int number=continuing?1:deaths+1;
@@ -331,7 +336,7 @@ int lossEvent(SDL_Event &event,P page,int choice,bool rd,SDL_Window *window,
     if (!saved || saved->level!=lossLevel || saved->lives!=initialLives || saved->health!=initialHP)
         throw std::runtime_error("Loss changed the checkpoint");
     if (page==P::Menu) {
-        if (choice!=1 || results!=3 || continuing) throw std::runtime_error("Expected Continue after loss");
+        if (choice!=2 || results!=3 || continuing) throw std::runtime_error("Expected Continue after loss");
         continuing=true;
         return press(SDL_SCANCODE_RETURN);
     }
@@ -375,11 +380,20 @@ int menuEvent(SDL_Event *event, P page, int choice, bool rd, bool capturing,
             const bool expected = n==3 || n==7;
             const bool opaque = scene.overlay && std::all_of(scene.overlay->pixels.begin(),scene.overlay->pixels.end(),
                 [](unsigned pixel){ return (pixel>>24)==255; });
-            if (opaque!=expected || (expected && scene.sight))
+            if (opaque!=expected || scene.opaqueOverlay!=opaque || (expected && scene.sight))
                 throw std::runtime_error("Wrong map state at step "+std::to_string(n));
             if (n==3) {
                 auto path = captureRoot / ((rd?"rd-":"smuta-")+prefs.renderer+"-map.png");
+                std::vector<unsigned char> actual, reference;
+                backend.captureRGB = &actual;
                 backend.draw(scene,view,path.string());
+                Scene full = scene;
+                full.opaqueOverlay = false;
+                backend.captureRGB = &reference;
+                backend.draw(full,view,{});
+                backend.captureRGB = nullptr;
+                if (actual.empty() || actual != reference)
+                    throw std::runtime_error("Map differs with hidden world pass");
             }
         }
         *event={};
@@ -404,9 +418,10 @@ int menuEvent(SDL_Event *event, P page, int choice, bool rd, bool capturing,
     }
     if (saveTest) {
         if (page==P::AttemptStart) return 0;
+        if (page==P::Menu && !scene.overlay) return 0;
         if (page==P::Menu || page==P::Pause) {
             const bool pause=page==P::Pause;
-            auto rows=smutard::menuRows(page,saveRussian,prefs,input.bindings,pause,false,choice,true,true);
+            auto rows=smutard::menuRows(page,saveRussian,prefs,input.bindings,pause,false,choice,rd,true);
             const char *title=pause?(saveRussian?"Прогресс не сохранён":"Progress not saved"):
                                     (saveRussian?"Сохранение недоступно":"Cannot load save");
             auto expected=world.frontend->options(title,rows,choice);
@@ -494,7 +509,7 @@ int menuEvent(SDL_Event *event, P page, int choice, bool rd, bool capturing,
         startPolls = 0;
     }
     if (page != step.page || choice != step.row || capturing != (step.key=='s' || step.key==';' || step.key=='x'))
-        throw std::runtime_error("Unexpected menu or cursor at step " + std::to_string(cursor));
+        throw std::runtime_error("Unexpected menu or cursor (row " + std::to_string(choice) + ") at step " + std::to_string(cursor));
     if (page == P::Attempt && step.key == 'a') {
         auto expected = world.frontend->hud(game.health, game.ammo[game.weapon], rd?640:320, rd?480:200,
                                             saveTest?"Progress not saved":game.notice);
@@ -519,16 +534,19 @@ int menuEvent(SDL_Event *event, P page, int choice, bool rd, bool capturing,
             input.handle(focus);
         } else {
             const auto commands=input.sample(0,backend.height());
-            if (fullscreenCalls!=std::min(shortcut,2) || commands.use!=(shortcut==3))
+            if (fullscreenCalls!=std::min(shortcut,2) || commands.use!=(shortcut==3 || shortcut==6))
                 throw std::runtime_error("Fullscreen shortcut conflict "+std::to_string(shortcut));
         }
-        if (shortcut < 3) {
-            input.bindings.use=shortcut==2 ? SDL_SCANCODE_F11 : SDL_SCANCODE_RETURN;
+        if (prefs.showFps != (shortcut==4))
+            throw std::runtime_error("FPS shortcut conflict "+std::to_string(shortcut));
+        if (shortcut < 6) {
+            input.bindings.use=shortcut==2 ? SDL_SCANCODE_F11 :
+                               shortcut==5 ? SDL_SCANCODE_F3 : SDL_SCANCODE_RETURN;
             *event={};
             event->type=SDL_KEYDOWN;
             event->key.windowID=focus.window.windowID;
-            event->key.keysym.scancode=shortcut==1 ? SDL_SCANCODE_RETURN : SDL_SCANCODE_F11;
-            event->key.keysym.sym=shortcut==1 ? SDLK_RETURN : SDLK_F11;
+            event->key.keysym.scancode=shortcut>=3 ? SDL_SCANCODE_F3 : shortcut==1 ? SDL_SCANCODE_RETURN : SDL_SCANCODE_F11;
+            event->key.keysym.sym=shortcut>=3 ? SDLK_F3 : shortcut==1 ? SDLK_RETURN : SDLK_F11;
             event->key.keysym.mod=shortcut==1 ? KMOD_LALT : KMOD_NONE;
             ++shortcut;
             return 1;
@@ -579,6 +597,12 @@ int menuEvent(SDL_Event *event, P page, int choice, bool rd, bool capturing,
                 throw std::runtime_error("Hardware renderer did not start");
             ++transitions;
         }
+        if (!pointerTest && page==P::Graphics && choice==4) {
+            const bool enabled = step.key == 'r';
+            if (prefs.showFps != enabled ||
+                smutard::Preferences::load(captureRoot/"user-data/settings.ini").showFps != enabled)
+                throw std::runtime_error("FPS setting did not persist");
+        }
         if (!pointerTest && page==P::Graphics && choice==3) {
             const bool full=step.key=='r';
             if (prefs.fullscreen!=full || smutard::Preferences::load(captureRoot/"user-data/settings.ini").fullscreen!=full)
@@ -591,14 +615,28 @@ int menuEvent(SDL_Event *event, P page, int choice, bool rd, bool capturing,
             if (prefs.renderer!="software" || prefs.resolution!=2 || w!=800 || h!=600)
                 throw std::runtime_error("Resolution or software renderer did not apply");
         }
-        if (!encounterTest && !pointerTest && !saveTest && !voiceTest && (page == P::Play || page==P::Title)) {
+        if (!encounterTest && !pointerTest && !saveTest && !voiceTest && (page == P::Play || (page==P::Menu && step.key=='q'))) {
             const auto &b=input.bindings;
-            if (prefs.music || prefs.volume!=((page==P::Title ? cursor+1==steps.size() : rd) ? 80 : 90) || prefs.mouse || !prefs.alwaysRun ||
+            if (prefs.music || prefs.volume!=((page==P::Menu ? cursor+1==steps.size() : rd) ? 80 : 90) || prefs.mouse || !prefs.alwaysRun ||
+                game.rules.poleaxeCharge != rd ||
+                game.rules.verticalAim != (rd ? smutard::VerticalAim::Original : smutard::VerticalAim::Off) ||
                 prefs.renderer!="software" || prefs.resolution!=2 || b.forward!=SDL_SCANCODE_S ||
                 b.back!=SDL_SCANCODE_W || b.left!=SDL_SCANCODE_SEMICOLON || std::abs(b.mouseSensitivity-1.1f)>.001f)
                 throw std::runtime_error("Settings were lost at step "+std::to_string(cursor));
         }
-        if (page==P::Gameplay && smutard::menuRows(page,!rd,prefs,input.bindings,false,false,0,true,true).size()!=2)
+        if (page == P::Gameplay) {
+            const auto &active = prefs.rules[rd];
+            if (game.rules.poleaxeCharge != active.poleaxeCharge ||
+                game.rules.verticalAim != active.verticalAim)
+                throw std::runtime_error("Live rules do not match menu");
+            const auto hint = smutard::menuHint(page, choice, !rd, active);
+            if (hint.empty()) throw std::runtime_error("Missing gameplay hint");
+            if (choice == 2 && step.key=='r' && active.verticalAim !=
+                (rd ? smutard::VerticalAim::Off : smutard::VerticalAim::Original) &&
+                active.verticalAim != smutard::VerticalAim::Unlimited)
+                throw std::runtime_error("Unexpected vertical aim selection");
+        }
+        if (page==P::Gameplay && smutard::menuRows(page,!rd,prefs,input.bindings,false,false,0,true,true).size()!=4)
             throw std::runtime_error("Unexpected gameplay setting");
     }
     *event={};
@@ -606,6 +644,15 @@ int menuEvent(SDL_Event *event, P page, int choice, bool rd, bool capturing,
     const int codes[]={SDL_CONTROLLER_BUTTON_A,SDL_CONTROLLER_BUTTON_DPAD_UP,
         SDL_CONTROLLER_BUTTON_DPAD_DOWN,SDL_CONTROLLER_BUTTON_DPAD_LEFT,
         SDL_CONTROLLER_BUTTON_DPAD_RIGHT,SDL_CONTROLLER_BUTTON_B,SDL_CONTROLLER_BUTTON_START};
+    if (step.key=='v' || step.key=='H') {
+        *event={};
+        event->type=SDL_CONTROLLERAXISMOTION;
+        event->caxis.axis=step.key=='v' ? SDL_CONTROLLER_AXIS_LEFTY : SDL_CONTROLLER_AXIS_LEFTX;
+        event->caxis.value=25000;
+        ++cursor;
+        nextFrame=true;
+        return 1;
+    }
     auto index=buttons.find(step.key);
     if (index==std::string::npos && step.key!='q' && step.key!='s' && step.key!=';') throw std::runtime_error("Unknown test event");
     if (step.key=='q') event->type=SDL_QUIT;
@@ -634,24 +681,28 @@ void exercise(bool rd) {
             {P::Menu,0,'u'},{P::Menu,4,'u'},{P::Menu,3,'a'},
             {P::Settings,0,'a'},{P::Graphics,0,'a'},{P::Graphics,0,'d'},
             {P::Graphics,1,'l'},{P::Graphics,1,'u'},{P::Graphics,0,'a'},{P::Graphics,0,'u'},
-            {P::Graphics,4,'u'},{P::Graphics,3,'a'},{P::Graphics,3,'r'},{P::Graphics,3,'b'},
+            {P::Graphics,5,'u'},{P::Graphics,4,'a'},{P::Graphics,4,'r'},{P::Graphics,4,'u'},
+            {P::Graphics,3,'a'},{P::Graphics,3,'r'},{P::Graphics,3,'b'},
             {P::Settings,0,'d'},{P::Settings,1,'a'},{P::Sound,0,'a'},{P::Sound,0,'d'},{P::Sound,1,'l'},
             {P::Sound,1,'b'},{P::Settings,1,'d'},{P::Settings,2,'a'},
             {P::Controls,0,'a'},{P::Keys,0,'a'},{P::Keys,0,'s'},{P::Keys,0,'d'},{P::Keys,1,'d'},
             {P::Keys,2,'a'},{P::Keys,2,';'},{P::Keys,2,'b'},
             {P::Controls,0,'d'},{P::Controls,1,'r'},{P::Controls,1,'d'},{P::Controls,2,'a'},
             {P::Controls,2,'b'},{P::Settings,2,'d'},{P::Settings,3,'a'},
-            {P::Gameplay,0,'a'},{P::Gameplay,0,'b'},{P::Settings,3,'b'}});
+            {P::Gameplay,0,'a'},{P::Gameplay,0,'d'},{P::Gameplay,1,'a'},{P::Gameplay,1,'d'},
+            {P::Gameplay,2,'r'},{P::Gameplay,2,'a'},{P::Gameplay,2,'b'},{P::Settings,3,'b'}});
     }
-    steps.insert(steps.end(),{{P::Menu,3,'d'},{P::Menu,4,'d'},{P::Menu,0,'a'}});
+    steps.insert(steps.end(),{{P::Menu,3,'d'},{P::Menu,4,'d'},{P::Menu,0,'v'},{P::Menu,1,'a'}});
     if (!rd) steps.push_back({P::Difficulty,0,'a'});
     steps.insert(steps.end(),{{P::Attempt,0,'d'},{P::Attempt,0,'a'},{P::Play,0,'J'},{P::Play,0,'K'},
                               {P::Attempt,0,'d'},{P::Attempt,0,'a'}});
     steps.insert(steps.end(),{
         {P::Play,0,'p'},{P::Pause,0,'d'},{P::Pause,1,'d'},{P::Pause,2,'a'},
-        {P::Settings,0,'b'},{P::Pause,2,'b'},{P::Play,0,'p'},{P::Pause,0,'u'},
-        {P::Pause,3,'a'},{P::Menu,0,'d'},{P::Menu,1,'d'},{P::Menu,2,'a'},
-        {P::Games,rd ? 1 : 0,rd ? 'u' : 'd'},{P::Games,rd ? 0 : 1,'a'}});
+        {P::Settings,0,'u'},{P::Settings,4,'u'},{P::Settings,3,'a'},
+        {P::Gameplay,0,'d'},{P::Gameplay,1,'r'},{P::Gameplay,1,'d'},
+        {P::Gameplay,2,'l'},{P::Gameplay,2,'r'},{P::Gameplay,2,'u'},{P::Gameplay,1,'l'},
+        {P::Gameplay,1,'b'},{P::Settings,3,'b'},{P::Pause,2,'b'},{P::Play,0,'p'},{P::Pause,0,'u'},
+        {P::Pause,3,'a'},{P::Menu,0,rd ? 'l' : 'H'}});
 }
 }
 
@@ -756,7 +807,7 @@ int main(int argc,char **argv) {
                 initial.save(root.parent_path()/"settings.ini");
                 cursor=0;
                 nextFrame=false;
-                steps={{P::Title,0,'a'},{P::Menu,0,'a'}};
+                steps={{P::Menu,0,'d'},{P::Menu,1,'a'}};
                 if (!rd) steps.push_back({P::Difficulty,0,'a'});
                 steps.insert(steps.end(),{{P::Attempt,0,'a'},{P::Play,0,'p'},{P::Pause,0,'q'}});
                 if (run(o) || cursor!=steps.size()) return 1;
@@ -829,7 +880,7 @@ int main(int argc,char **argv) {
                 cursor=waitFrames=attackCount=0;
                 playTick=-1;
                 nextFrame=false;
-                steps={{P::Title,0,'a'},{P::Menu,0,'a'}};
+                steps={{P::Menu,0,'d'},{P::Menu,1,'a'}};
                 if (!rd) steps.push_back({P::Difficulty,0,'a'});
                 if (run(o) || cursor!=steps.size() || playTick!=(rd?76:93)) return 1;
                 std::cout<<o.game<<" order "<<order<<" attacks "<<attackCount<<" passed\n";
@@ -849,7 +900,7 @@ int main(int argc,char **argv) {
                 initial.save(o.data/"user-data"/"settings.ini");
                 cursor=0;
                 nextFrame=false;
-                steps={{P::Title,0,'a'},{P::Menu,0,'a'}};
+                steps={{P::Menu,0,'d'},{P::Menu,1,'a'}};
                 if (!rd) steps.push_back({P::Difficulty,0,'a'});
                 steps.insert(steps.end(),{{P::Attempt,0,'a'},{P::Play,0,'q'}});
                 if (run(o) || cursor!=steps.size()) return 1;
@@ -892,16 +943,15 @@ int main(int argc,char **argv) {
         }
         if (reload) {
             o.game=argv[2];
-            steps.push_back({P::Title,0,'q'});
+            steps.push_back({P::Menu,0,'q'});
             if (run(o) || cursor!=1) return 1;
             std::cout << o.game << " saved settings passed\n";
             return 0;
         }
-        steps.push_back({P::Games,0,'a'});
         exercise(false);
-        steps.push_back({P::Title,0,'a'});
+        steps.push_back({P::Menu,0,'H'}); // Same held direction must not switch back.
         exercise(true);
-        steps.push_back({P::Title,0,'q'});
+        steps.push_back({P::Menu,0,'q'});
         if (run(o) || cursor!=steps.size() || transitions!=2) return 1;
         std::cout << cursor << " menu events passed\n";
     } catch (const std::exception &e) {

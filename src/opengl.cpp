@@ -1,4 +1,5 @@
-#include "wall_projection.hpp"
+#include "static_geometry.hpp"
+#include "frame_stages.hpp"
 #define SDL_USE_BUILTIN_OPENGL_DEFINITIONS
 #include <SDL_opengles2.h>
 #include <algorithm>
@@ -83,8 +84,8 @@ class Hardware final : public Backend {
     GLint maskArea;
     std::vector<std::uint8_t> occlusion;
     int copyWidth = 0, copyHeight = 0;
-    GLuint overlayBuffer{}, overlayTexture{}, sightTexture{}, handTexture{};
-    unsigned uploadedRevision = 0, uploadedSight = 0, uploadedHand = 0;
+    GLuint overlayBuffer{}, overlayTexture{}, fpsTexture{}, sightTexture{}, handTexture{};
+    unsigned uploadedRevision = 0, uploadedFps = 0, uploadedSight = 0, uploadedHand = 0;
     struct Batch {
         GLuint texture, buffer;
         GLsizei count;
@@ -132,8 +133,11 @@ class Hardware final : public Backend {
     std::vector<SpanVertex> stream;
 
     smutard::PlaneRows rows;
-    void drawPlanes(const Material &mat, const Batch &batch, const smutard::Projection &projection,
+    smutard::VisibleGeometry visible;
+    void drawPlanes(const Scene &scene, size_t id, const Batch &batch,
+                    const smutard::Projection &projection,
                     SDL_Rect frame, int mx, int my, std::array<float,2> offset, const smutard::Lighting &light) {
+        const auto &mat = scene.materials[id];
         const int vw = frame.w - 2*mx, vh = frame.h - 2*my;
         const int size = mat.width, shift = size == 64 ? 6 : size == 128 ? 7 : 8;
         const float sx = std::round(offset[0]*size), sy = std::round(offset[1]*size);
@@ -172,48 +176,53 @@ class Hardware final : public Backend {
                 uv += delta * length;
             }
         };
-        for (auto i : batch.planes)
-            projection.projectPlane(rows, light, mat, &mat.triangles[i], frame.w, frame.h, mx, my, span);
+        for (auto range : visible.select(scene, id, batch.planes.size(), smutard::VisibleGeometry::List::Planes))
+            for (size_t i = range.first; i < range.end; ++i)
+                projection.projectPlane(rows, light, mat, &mat.triangles[batch.planes[i]], frame.w, frame.h, mx, my, span);
         submit(mat, batch, projection, frame, GL_LINES);
     }
 
-    void drawWalls(const Material &mat, const Batch &batch, const smutard::Projection &projection,
+    void drawWalls(const Scene &scene, size_t id, const Batch &batch,
+                    const smutard::Projection &projection,
                    SDL_Rect frame, int mx, int my, std::array<float,2> offset, bool panel) {
+        const auto &mat = scene.materials[id];
         const int vw = frame.w - 2 * mx, vh = frame.h - 2 * my;
         stream.clear();
         const auto count = panel ? mat.triangles.size()/6 : batch.walls.size();
-        for (size_t j=0; j<count; ++j) {
-            const auto *quad = &mat.triangles[panel ? j*6 : batch.walls[j]];
-            const auto face = projection.projectWall(mat, quad, frame.w, mx, offset);
-            if (!face) continue;
-            const auto &a = face->a, &b = face->b;
-            const int span = face->span;
-            const int top = std::min(a.top, b.top) - 1, end = std::max(a.bottom, b.bottom) + 2;
-            if (end <= my || top >= frame.h - my) continue;
-            // Depth is linear in inverse distance at pixel centres.
-            const float left = float(projection.units) / a.z, right = float(projection.units) / b.z;
-            const float halfStep = (right - left) * .5f / span;
-            auto edge = [&](int x,int y,float inv) {
-                return SpanVertex{2.f*(x-mx)/vw-1, 1-2.f*(y-my)/vh, std::min(4.f,inv),
-                    float(frame.x+a.x),float(face->sy),float(face->lastV),panel ? -2.f : -3.f,
-                    {float(a.top-1),float(a.bottom+1),float(a.u+face->sx),float(a.z)},
-                    {face->dt/65536.f,face->db/65536.f,face->du/65536.f,face->dz/65536.f}};
-            };
-            auto strip = [&](int x0,int x1,float d0,float d1) {
-                if (x0>=x1 || x1<=mx || x0>=frame.w-mx) return;
-                auto tl=edge(x0,top,d0), tr=edge(x1,top,d1);
-                auto bl=edge(x0,end,d0), br=edge(x1,end,d1);
-                stream.insert(stream.end(),{tl,bl,tr,tr,bl,br});
-            };
-            if (a.z!=b.z) {
-                // Neighbouring faces both cover their shared endpoint. Two
-                // interpolated depths can round differently there, reversing
-                // the draw order. Give each end column its exact depth.
-                strip(a.x,a.x+1,left,left);
-                strip(a.x+1,b.x,left+halfStep,right-halfStep);
-                strip(b.x,b.x+1,right,right);
-            } else {
-                strip(a.x,b.x+1,left-halfStep,right+halfStep);
+        for (auto range : visible.select(scene, id, count, smutard::VisibleGeometry::List::Walls)) {
+            for (size_t j=range.first; j<range.end; ++j) {
+                const auto *quad = &mat.triangles[panel ? j*6 : batch.walls[j]];
+                const auto face = projection.projectWall(mat, quad, frame.w, mx, offset);
+                if (!face) continue;
+                const auto &a = face->a, &b = face->b;
+                const int span = face->span;
+                const int top = std::min(a.top, b.top) - 1, end = std::max(a.bottom, b.bottom) + 2;
+                if (end <= my || top >= frame.h - my) continue;
+                // Depth is linear in inverse distance at pixel centres.
+                const float left = float(projection.units) / a.z, right = float(projection.units) / b.z;
+                const float halfStep = (right - left) * .5f / span;
+                auto edge = [&](int x,int y,float inv) {
+                    return SpanVertex{2.f*(x-mx)/vw-1, 1-2.f*(y-my)/vh, std::min(4.f,inv),
+                        float(frame.x+a.x),float(face->sy),float(face->lastV),panel ? -2.f : -3.f,
+                        {float(a.top-1),float(a.bottom+1),float(a.u+face->sx),float(a.z)},
+                        {face->dt/65536.f,face->db/65536.f,face->du/65536.f,face->dz/65536.f}};
+                };
+                auto strip = [&](int x0,int x1,float d0,float d1) {
+                    if (x0>=x1 || x1<=mx || x0>=frame.w-mx) return;
+                    auto tl=edge(x0,top,d0), tr=edge(x1,top,d1);
+                    auto bl=edge(x0,end,d0), br=edge(x1,end,d1);
+                    stream.insert(stream.end(),{tl,bl,tr,tr,bl,br});
+                };
+                if (a.z!=b.z) {
+                    // Neighbouring faces both cover their shared endpoint. Two
+                    // interpolated depths can round differently there, reversing
+                    // the draw order. Give each end column its exact depth.
+                    strip(a.x,a.x+1,left,left);
+                    strip(a.x+1,b.x,left+halfStep,right-halfStep);
+                    strip(b.x,b.x+1,right,right);
+                } else {
+                    strip(a.x,b.x+1,left-halfStep,right+halfStep);
+                }
             }
         }
         submit(mat, batch, projection, frame, GL_TRIANGLES);
@@ -221,6 +230,7 @@ class Hardware final : public Backend {
     void submit(const Material &mat, const Batch &batch, const smutard::Projection &projection,
                 SDL_Rect frame, GLenum primitive) {
         if (stream.empty()) return;
+        SMUTARD_STAGE(submit);
         gl.BindTexture(GL_TEXTURE_2D,batch.texture);
         gl.BindBuffer(GL_ARRAY_BUFFER,spanBuffer);
         gl.BufferData(GL_ARRAY_BUFFER,stream.size()*sizeof(SpanVertex),stream.data(),GL_STREAM_DRAW);
@@ -238,6 +248,7 @@ class Hardware final : public Backend {
         gl.DrawArrays(primitive,0,static_cast<GLsizei>(stream.size()));
         gl.DisableVertexAttribArray(3);
         gl.DisableVertexAttribArray(4);
+        SMUTARD_STAGE(geometry);
     }
     // Only earlier, closer sprites can hide this sprite. Build a coverage
     // mask for overlapping columns, retaining the native depth-cell layout.
@@ -583,7 +594,7 @@ void main(){
         gl.ActiveTexture(GL_TEXTURE0);
         overlayMode = gl.GetUniformLocation(program, "overlayMode");
         viewportScale = gl.GetUniformLocation(program, "viewportScale");
-        for (auto *texture : {&overlayTexture, &sightTexture, &handTexture}) {
+        for (auto *texture : {&overlayTexture, &fpsTexture, &sightTexture, &handTexture}) {
             gl.GenTextures(1, texture);
             gl.BindTexture(GL_TEXTURE_2D, *texture);
             gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
@@ -603,33 +614,24 @@ void main(){
         SDL_GL_GetDrawableSize(window, &w, &h);
         return std::max(1, gameViewport(w, h).h);
     }
-    void draw(const Scene &scene, const View &view, const std::string &capture) override {
-        int w, h;
-        SDL_GL_GetDrawableSize(window, &w, &h);
-        if (w <= 0 || h <= 0)
-            return;
-        gl.Viewport(0, 0, w, h);
-        clear(0xff000000, GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
-        auto frame = gameViewport(w, h);
+    void drawWorld(const Scene &scene, const View &view, SDL_Rect frame, int w, int h, bool palette) {
+        const auto &light = *scene.lighting;
         int mx = int((1 - scene.scale) * frame.w / 4), my = int((1 - scene.scale) * frame.h / 2);
         int vw = frame.w - 2 * mx, vh = frame.h - 2 * my;
         gl.Viewport(frame.x + mx, frame.y + my, vw, vh);
         gl.Uniform4f(viewportScale, scene.scale * frame.w / vw, scene.scale * frame.h / vh, -3.f/vw, 2.f/vh);
         gl.Enable(GL_SCISSOR_TEST);
         gl.Scissor(frame.x + mx, frame.y + my, vw, vh);
-        const bool palette = scene.damageFlash && scene.lighting->indexed;
-        const bool grid = scene.damageFlash && !scene.lighting->indexed;
         clear(palette ? damageColor(scene.ceiling) : scene.ceiling, GL_COLOR_BUFFER_BIT);
         gl.Scissor(frame.x + mx, frame.y + my, vw,
                    std::clamp(frame.h / 2 - my - scene.horizonOffset(view.horizon), 0, vh));
         clear(palette ? damageColor(scene.floor) : scene.floor, GL_COLOR_BUFFER_BIT);
         gl.Disable(GL_SCISSOR_TEST);
         gl.Uniform4f(camera, view.x, view.y, view.z, view.yaw);
-        const auto &light = *scene.lighting;
-        gl.Uniform4f(lightSettings, light.edge / light.cellSide, light.step / light.cellSide,
-                     light.indexed ? 1.f : 0.f, palette ? 1.f : 0.f);
         gl.Uniform2f(lens, .8f * 4.f / 3.f, 2.f * scene.horizonOffset(view.horizon) / (frame.h * scene.scale));
+        SMUTARD_STAGE(geometry);
         const auto projection = smutard::Projection::from(scene,view,frame.w,frame.h);
+        visible.project(projection, frame.w);
         for (size_t i = 0; i < batches.size(); ++i) {
             auto &b = batches[i];
             if (i >= scene.dynamicStart) {
@@ -638,32 +640,37 @@ void main(){
                 if (!b.count)
                     continue;
                 if (vertices.front().horizontal < 0) {
-                    drawWalls(scene.materials[i], b, projection, frame, mx, my, {}, true);
+                    drawWalls(scene, i, b, projection, frame, mx, my, {}, true);
                     continue;
                 }
+                SMUTARD_STAGE(submit);
                 gl.BindBuffer(GL_ARRAY_BUFFER, b.buffer);
                 gl.BufferData(GL_ARRAY_BUFFER, vertices.size() * sizeof(Vertex), vertices.data(),
                               GL_STREAM_DRAW);
+                SMUTARD_STAGE(geometry);
             }
             if (!b.planes.empty()) {
                 const auto &m=scene.materials[i];
-                drawPlanes(m,b,projection,frame,mx,my,m.scroll(scene.floors->surfaceFrame,!light.indexed),light);
+                drawPlanes(scene,i,b,projection,frame,mx,my,m.scroll(scene.floors->surfaceFrame,!light.indexed),light);
             }
             if (!b.walls.empty()) {
                 const auto &m=scene.materials[i];
-                drawWalls(m,b,projection,frame,mx,my,m.scroll(scene.floors->surfaceFrame,!light.indexed),false);
+                drawWalls(scene,i,b,projection,frame,mx,my,m.scroll(scene.floors->surfaceFrame,!light.indexed),false);
             }
             if (!b.count)
                 continue;
             if (!scene.billboards.empty() && i>=scene.spriteStart) continue;
+            SMUTARD_STAGE(submit);
             const auto offset = scene.materials[i].scroll(scene.floors->surfaceFrame, !scene.lighting->indexed);
             gl.Uniform2f(scroll, offset[0], offset[1]);
             gl.BindTexture(GL_TEXTURE_2D, b.texture);
             gl.BindBuffer(GL_ARRAY_BUFFER, b.buffer);
             attributes();
             gl.DrawArrays(GL_TRIANGLES, 0, b.count);
+            SMUTARD_STAGE(geometry);
         }
         if (!scene.billboards.empty()) {
+            SMUTARD_STAGE(sprites);
             gl.DepthFunc(GL_LEQUAL);
             gl.DepthMask(GL_FALSE);
             gl.Uniform2f(scroll,0,0);
@@ -706,7 +713,23 @@ void main(){
             gl.DepthMask(GL_TRUE);
             gl.DepthFunc(GL_LESS);
         }
-        if (grid || scene.overlay || scene.sight || !scene.hand.pixels.empty()) {
+    }
+    void draw(const Scene &scene, const View &view, const std::string &capture) override {
+        int w, h;
+        SDL_GL_GetDrawableSize(window, &w, &h);
+        if (w <= 0 || h <= 0)
+            return;
+        gl.Viewport(0, 0, w, h);
+        clear(0xff000000, GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+        auto frame = gameViewport(w, h);
+        const bool palette = scene.damageFlash && scene.lighting->indexed;
+        const bool grid = scene.damageFlash && !scene.lighting->indexed;
+        const auto &light = *scene.lighting;
+        gl.Uniform4f(lightSettings, light.edge / light.cellSide, light.step / light.cellSide,
+                     light.indexed ? 1.f : 0.f, palette ? 1.f : 0.f);
+        if (!scene.opaqueOverlay) drawWorld(scene, view, frame, w, h, palette);
+        SMUTARD_STAGE(overlay);
+        if (grid || scene.fps || scene.overlay || scene.sight || !scene.hand.pixels.empty()) {
             gl.Disable(GL_DEPTH_TEST);
             gl.Uniform1i(overlayMode, 1);
             gl.BindBuffer(GL_ARRAY_BUFFER, overlayBuffer);
@@ -721,7 +744,7 @@ void main(){
                 }
                 gl.DrawArrays(GL_TRIANGLE_STRIP, 0, 4);
             };
-            if (!scene.hand.pixels.empty()) {
+            if (!scene.opaqueOverlay && !scene.hand.pixels.empty()) {
                 const auto r = scene.handRect;
                 drawLayer(scene.hand, handTexture, scene.handRevision, uploadedHand,
                           {frame.x + r.x, frame.y + frame.h - r.y - r.h, r.w, r.h});
@@ -744,6 +767,13 @@ void main(){
                 gl.Viewport(frame.x, frame.y, frame.w, frame.h);
                 gl.DrawArrays(GL_TRIANGLE_STRIP, 0, 4);
             }
+            if (scene.fps) {
+                gl.Uniform1i(overlayMode, 1);
+                const auto &fps = *scene.fps;
+                drawLayer(fps, fpsTexture, scene.fpsRevision, uploadedFps,
+                          {frame.x + frame.w - fps.width - 4, frame.y + frame.h - fps.height - 4,
+                           fps.width, fps.height});
+            }
             gl.Uniform1i(overlayMode, 0);
             gl.Enable(GL_DEPTH_TEST);
         }
@@ -763,6 +793,7 @@ void main(){
             if (status < 0)
                 throw std::runtime_error(SDL_GetError());
         }
+        SMUTARD_STAGE(present);
         SDL_GL_SwapWindow(window);
     }
 };

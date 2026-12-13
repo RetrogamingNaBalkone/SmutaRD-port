@@ -265,7 +265,7 @@ void Gameplay::requestChange(int next) {
 }
 
 bool Gameplay::selectWeapon(int id) {
-    if (id <= 0 || id >= int(owned.size()) || !owned[id] || ammo[id] <= 0 || id == weapon)
+    if (id <= 0 || id >= int(owned.size()) || !owned[id] || !hasCharge(id) || id == weapon)
         return false;
     if (pendingWeapon_ == id || registeredTarget_ == id) return false;
     registeredTarget_ = 0;
@@ -381,7 +381,7 @@ void Gameplay::spendAmmo() {
     // The animation identifies the effect, but the event debits the current slot.
     if (!weapon || ammo[weapon] <= 0 || --ammo[weapon] > 0) return;
     for (int id = 9; id > 0; --id) {
-        if (owned[id] && ammo[id] > 0) {
+        if (owned[id] && hasCharge(id)) {
             selectWeapon(id);
             return;
         }
@@ -429,7 +429,7 @@ bool Gameplay::pickUpSupply(const ObjectSet &set, const LevelObject &item) {
 }
 
 void Gameplay::startAction(const ObjectSet &set, bool fire) {
-    if (!fire || !health || !weapon || firing_ || ammo[weapon] <= 0 || set.weaponClips[weapon] < 0) return;
+    if (!fire || !health || !weapon || firing_ || !hasCharge(weapon) || set.weaponClips[weapon] < 0) return;
     if (pendingWeapon_) {
         // Smuta's lowering state (5) still accepts fire (bit 4, VA 0x421c94).
         if (raisingDead_ || !handRegistered_[weapon]) return;
@@ -450,7 +450,9 @@ int Gameplay::advanceHand(const World &world, const View &view, int id) {
             if (frame == std::min(set.fireFrame[slot], clip.count)) {
                 shoot(world, view, slot);
                 const bool current = weapon == slot;
-                spendAmmo();
+                // A detached animation may still debit the newly selected hand.
+                if (!rules.freePoleaxe(slot) && !rules.freePoleaxe(weapon))
+                    spendAmmo();
                 if (current && weapon != slot) {
                     // Automatic replacement in Smuta can detach this action
                     // inside spendAmmo. Finish the callback on its own clip.
@@ -496,8 +498,8 @@ int Gameplay::advanceHand(const World &world, const View &view, int id) {
 void Gameplay::selectWeaponFromInput(int id) {
     // A Smuta shot can interrupt lowering but retain the requested slot.
     // Allow a fresh manual request to leave an empty hand.
-    if (!raisingDead_ && weapon && !ammo[weapon] && !pendingWeapon_ &&
-        registeredTarget_ == id && id > 0 && id < int(owned.size()) && owned[id] && ammo[id] > 0)
+    if (!raisingDead_ && weapon && !hasCharge(weapon) && !pendingWeapon_ &&
+        registeredTarget_ == id && id > 0 && id < int(owned.size()) && owned[id] && hasCharge(id))
         registeredTarget_ = 0;
     selectWeapon(id);
 }
@@ -508,7 +510,7 @@ void Gameplay::cycleWeapon(int direction) {
     int id = pendingWeapon_ > 0 ? pendingWeapon_ : weapon;
     for (int i = 0; i < 9; ++i) {
         id = direction > 0 ? id % 9 + 1 : (id + 7) % 9 + 1;
-        if (owned[id] && ammo[id] > 0) {
+        if (owned[id] && hasCharge(id)) {
             selectWeaponFromInput(id);
             return;
         }
@@ -1047,7 +1049,7 @@ void Gameplay::shoot(const World &world, const View &view, int slot) {
     float pitch = view.aimPitch;
     const float z = view.z - 100.f / world.cellSide;
     const int heading = (int(std::lround(view.yaw / rad)) % 360 + 630) % 360;
-    const int n = sightTarget(world,view,-1,heading);
+    const int n = rules.verticalAim == VerticalAim::Off ? -1 : sightTarget(world,view,-1,heading);
     // A second map cell can still reference an actor after its death
     // callback cleared the main cell. Aim reads the last image on the
     // object even when it was omitted from the latest display pass.
@@ -1072,7 +1074,8 @@ void Gameplay::shoot(const World &world, const View &view, int slot) {
         if ((!set.raisingDead || squared <= double(range)*range) && (above <= 0 || above >= h)) {
             const int correction = bearing(h/2 - muzzle,length);
             const int delta = std::abs(correction - angle) % 180;
-            if (std::min(delta,180-delta) < 30) pitch = correction * rad;
+            if (rules.verticalAim == VerticalAim::Unlimited || std::min(delta,180-delta) < 30)
+                pitch = correction * rad;
         }
     }
     launchAimedShot(*world.objects, view, view.x, view.y, z, view.yaw, pitch, slot, -1);

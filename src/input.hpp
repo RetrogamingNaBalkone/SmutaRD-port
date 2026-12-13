@@ -40,9 +40,8 @@ struct InputBindings {
     SDL_Scancode fire = SDL_SCANCODE_LCTRL;
     SDL_Scancode use = SDL_SCANCODE_E;
     SDL_Scancode run = SDL_SCANCODE_LSHIFT;
-    std::array<SDL_Scancode, 9> weapons{SDL_SCANCODE_1, SDL_SCANCODE_2, SDL_SCANCODE_3,
-                                        SDL_SCANCODE_4, SDL_SCANCODE_5, SDL_SCANCODE_6,
-                                        SDL_SCANCODE_7, SDL_SCANCODE_8, SDL_SCANCODE_9};
+    std::array<SDL_Scancode, 5> weapons{SDL_SCANCODE_1, SDL_SCANCODE_2, SDL_SCANCODE_3,
+                                        SDL_SCANCODE_4, SDL_SCANCODE_5};
     SDL_GameControllerButton padMap = SDL_CONTROLLER_BUTTON_BACK;
     SDL_GameControllerButton padUse = SDL_CONTROLLER_BUTTON_A;
     SDL_GameControllerButton padRun = SDL_CONTROLLER_BUTTON_LEFTSTICK;
@@ -72,10 +71,10 @@ class Input {
     void centerView();
     int resizeLook(int renderHeight);
     void restoreLook(int horizon, int halfDegrees) {
+        carryX_ = carryY_ = driftX_ = 0;
         horizon_ = horizon;
         aimHalfDegrees_ = halfDegrees;
     }
-    void attachWindow(SDL_Window *window);
     void clearHeld() { clearTransient(); }
     InputBindings bindings;
 
@@ -106,6 +105,8 @@ class Input {
     bool suppressTrigger_ = false;
     double mouseX_ = 0.0;
     double mouseY_ = 0.0;
+    double carryX_ = 0, carryY_ = 0;
+    double driftX_ = 0;
     double horizon_ = 0.0, aimHalfDegrees_ = 0.0;
     int previousHeight_ = 0;
 };

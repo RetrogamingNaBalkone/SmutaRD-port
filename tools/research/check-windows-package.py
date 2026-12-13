@@ -17,6 +17,7 @@ build = root / "build/windows"
 package = root / "artifacts/windows/SmutaRD-Windows-x64-prototype.zip"
 members = {"smutard.exe", "SDL2.dll", "README.md", "smuta/", "rd/"}
 members.update("licenses/" + name for name in (
+    "Rubik-OFL.txt", "RuslanDisplay-OFL.txt",
     "SmutaRD-MIT.txt", "SDL2.txt", "LLVM.txt", "LICENSE.stb", "LICENSE.miniaudio", "COPYING",
     "COPYING.MinGW-w64-runtime.txt", "COPYING.MinGW-w64.txt", "COPYING.winpthreads.txt",
     "COPYING.winstorecompat.txt"))
@@ -283,11 +284,11 @@ def menu_input(dest, cwd, game, letter, idle_audio=None, fullscreen_start=False,
                     for renderer in ("opengl", "software"):
                         old = hwnd
                         send("E")
-                        def replacement():
+                        def switched():
                             windows.clear()
                             return (user.EnumDesktopWindows(desktop,find,0) and len(windows)==1
-                                    and windows[0]!=old and "renderer "+renderer in settings.read_text("ascii").splitlines())
-                        wait_for(replacement,renderer)
+                                    and windows[0]==old and "renderer "+renderer in settings.read_text("ascii").splitlines())
+                        wait_for(switched,renderer)
                         hwnd = windows[0]
                         wait_for(lambda: focus()==(hwnd,hwnd),renderer+" focus")
                         time.sleep(.25)
@@ -297,12 +298,12 @@ def menu_input(dest, cwd, game, letter, idle_audio=None, fullscreen_start=False,
                         print("Fullscreen",renderer,"focus",hwnd)
 
                 if switch_video:
-                    send("EDDDEE")
+                    send("DDDEE")
                     switch_pair()
                     switch_pair()
-                    send("BBUUUE")
+                    send("BBUUE")
                 else:
-                    send("EE")
+                    send("DE")
                 time.sleep(.4)
                 difficulty = pixels()
                 send("E")
@@ -344,7 +345,7 @@ def menu_input(dest, cwd, game, letter, idle_audio=None, fullscreen_start=False,
                 return
             if idle_audio:
                 before = checkpoint.stat().st_mtime_ns
-                send("EDE")
+                send("DDE")
                 wait_for(lambda: checkpoint.stat().st_mtime_ns != before, "first level")
                 time.sleep(.8)
                 send("E")
@@ -359,7 +360,7 @@ def menu_input(dest, cwd, game, letter, idle_audio=None, fullscreen_start=False,
                     return (owned(hwnd) and ("fullscreen "+str(int(full))) in settings.read_text("ascii").splitlines()
                             and bool(user.GetWindowLongW(hwnd,-16) & 0x00c00000)!=full)
                 initial=int(dict(line.split() for line in settings.read_text("ascii").splitlines())["resolution"])
-                send("EDDDEEDDDE")
+                send("DDDEEDDDE")
                 wait_for(lambda: mode(True),"fullscreen")
                 before=focus()
                 send("UUE")
@@ -373,7 +374,7 @@ def menu_input(dest, cwd, game, letter, idle_audio=None, fullscreen_start=False,
                 assert (rect.right,rect.bottom)==[(320,240),(640,480),(800,600),(960,720)][initial+1]
                 send("UE")
             else:
-                send("EDDDEEDDE")
+                send("DDDEEDDE")
             # One toggle on each launch proves the second launch used the saved language.
             lang = native if restart else translated
             wait_for(lambda: "language " + lang in settings.read_text("ascii").splitlines(), "language")
@@ -386,7 +387,7 @@ def menu_input(dest, cwd, game, letter, idle_audio=None, fullscreen_start=False,
                 proc.wait()
             else:
                 before = checkpoint.stat().st_mtime_ns
-                send("BBUUE")
+                send("BBUE")
                 wait_for(lambda: checkpoint.stat().st_mtime_ns != before and
                          checkpoint.read_bytes() == original, "Continue")
                 time.sleep(.6)

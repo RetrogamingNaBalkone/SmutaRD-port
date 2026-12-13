@@ -9,6 +9,8 @@
 #include "route-devices.hpp"
 #include <map>
 #include "../../src/gl_metrics.hpp"
+#include "../../src/frame_stages.hpp"
+#include "../../src/static_geometry.hpp"
 #include "campaign-coverage.hpp"
 
 namespace {
@@ -78,7 +80,7 @@ void remember(const InputFrame &input, const Gameplay &game, const View &view, c
             expectedSaves.push_back({next,rd ? 100 : game.health,game.maxHealth,game.weapon,game.ammo,
                                      game.capacity,game.owned,difficulty,5});
         } else {
-            auto rows = menuRows(Page::Menu,russianUI(rd),{}, {},true,false,0,true,true);
+            auto rows = menuRows(Page::Menu,russianUI(rd),{}, {},true,false,0,rd,true);
             finalMenu = ui.options(menuTitle(Page::Menu,russianUI(rd)),rows,0);
         }
     }
@@ -87,7 +89,7 @@ void remember(const InputFrame &input, const Gameplay &game, const View &view, c
 }
 // Wall time stays independent of the fixed simulation clock.
 std::ofstream timings;
-std::ofstream graphics;
+std::ofstream graphics, cullingTimes, stages;
 void recordGraphics(const char *phase) {
     if (!graphics.is_open()) return;
     auto &g = smutard::glMetrics;
@@ -223,6 +225,19 @@ void recordActors(Scene &scene, const View &view, int height, const World &world
 struct CampaignBackend : Backend {
     std::unique_ptr<Backend> real;
     std::string lastNotice;
+#ifdef SMUTARD_PROFILE_GL
+    const bool compare = SDL_getenv("SMUTARD_VERIFY_CULLING") != nullptr;
+    std::vector<unsigned char> indexed, full;
+    const bool wallsOnly = expectedRenderer == "software" && [] {
+        const char *mode = SDL_getenv("SMUTARD_TIME_CULLING");
+        if (!mode) mode = SDL_getenv("SMUTARD_VERIFY_CULLING");
+        return mode && SDL_strcmp(mode, "walls") == 0;
+    }();
+    void referencePass(bool reference) const {
+        smutard::forceFullTraversal = reference && !wallsOnly;
+        smutard::immediateWalls = reference;
+    }
+#endif
     CampaignBackend(SDL_Window *w, std::unique_ptr<Backend> backend) : real(std::move(backend)) {
         if (real->height()!=frameHeight) throw std::runtime_error("Unexpected viewport height");
         const bool softwareMode=expectedRenderer=="software";
@@ -257,12 +272,53 @@ struct CampaignBackend : Backend {
     int height() const override { return frameHeight; }
     void present(const Scene &scene,const View &camera,const std::string &image,bool frozen) {
         const auto start = renderAll ? SDL_GetPerformanceCounter() : 0;
-        real->draw(scene,camera,image);
+#ifdef SMUTARD_PROFILE_GL
+        if (stages.is_open()) smutard::frameStages.begin(start);
+        if (cullingTimes.is_open()) {
+            // Alternate order to distribute texture updates and swap waits.
+            const bool firstFull = cursor % 2;
+            referencePass(firstFull);
+            real->draw(scene,camera,{});
+            const auto middle = SDL_GetPerformanceCounter();
+            referencePass(!firstFull);
+            real->draw(scene,camera,{});
+            const auto end = SDL_GetPerformanceCounter();
+            referencePass(false);
+            if (!frozen && !menu && !confirm)
+                cullingTimes << loads << ',' << cursor << ',' << (firstFull ? middle-start : end-middle)
+                             << ',' << (firstFull ? end-middle : middle-start) << '\n';
+        } else if (compare) {
+            real->captureRGB = &indexed;
+            real->draw(scene,camera,image);
+            real->captureRGB = &full;
+            referencePass(true);
+            real->draw(scene,camera,{});
+            referencePass(false);
+            real->captureRGB = nullptr;
+            if (indexed.empty() || indexed != full)
+                throw std::runtime_error("Culling changed the frame");
+        } else
+#endif
+            real->draw(scene,camera,image);
         if (timings.is_open()) {
             const auto stop = SDL_GetPerformanceCounter();
             const char *phase = frozen ? "flash" : menu ? "menu" : confirm ? "result" : "play";
             timings << phase
                     << ',' << loads << ',' << cursor << ',' << start-frameStart << ',' << stop-start << '\n';
+#ifdef SMUTARD_PROFILE_GL
+            if (stages.is_open()) {
+                auto &frame = smutard::frameStages;
+                frame.finish(stop);
+                stages << phase << ',' << loads << ',' << cursor;
+                for (auto ticks : frame.elapsed) stages << ',' << ticks;
+                stages << ',' << frame.planePixels << ',' << frame.wallPixels;
+#ifdef SMUTARD_COUNT_WRITES
+                stages << ',' << frame.planeRejected << ',' << frame.wallRejected
+                       << ',' << frame.writes << ',' << frame.overwrites;
+#endif
+                stages << '\n';
+            }
+#endif
             recordGraphics(phase);
         }
     }
@@ -485,6 +541,25 @@ int main(int argc,char **argv) {
             if (!timings) throw std::runtime_error("Cannot write timings.csv");
             timings << "frequency," << SDL_GetPerformanceFrequency() << ",0,0,0\n";
 #ifdef SMUTARD_PROFILE_GL
+            if (SDL_getenv("SMUTARD_FRAME_STAGES")) {
+                if (SDL_getenv("SMUTARD_TIME_CULLING") || SDL_getenv("SMUTARD_VERIFY_CULLING") || !captures.empty())
+                    throw std::runtime_error("Profile stages without captures and dual passes");
+                stages.open(o.data/"stages.csv");
+                if (!stages) throw std::runtime_error("Cannot write stages.csv");
+                stages << "phase,level,cursor,clear,geometry,planes,walls,triangles,submit,sprites,overlay,"
+                          "present,sync,planePixels,wallPixels";
+#ifdef SMUTARD_COUNT_WRITES
+                stages << ",planeRejected,wallRejected,writes,overwrites";
+#endif
+                stages << '\n';
+            }
+            if (SDL_getenv("SMUTARD_TIME_CULLING")) {
+                if (SDL_getenv("SMUTARD_VERIFY_CULLING") || !captures.empty())
+                    throw std::runtime_error("Time culling separately from pixel checks");
+                cullingTimes.open(o.data/"culling.csv");
+                if (!cullingTimes) throw std::runtime_error("Cannot write culling.csv");
+                cullingTimes << "level,cursor,fullTicks,indexedTicks\n";
+            }
             if (o.renderer != "software") {
                 graphics.open(o.data/"graphics.csv");
                 if (!graphics) throw std::runtime_error("Cannot write graphics.csv");
@@ -497,6 +572,10 @@ int main(int argc,char **argv) {
         if (run(o) || !quit || results != last || loads != last+1 || cursor != tape.size() ||
             (renderAll && rendered != int(cursor)+int(last == levels)))
             throw std::runtime_error("Incomplete playback");
+#ifdef SMUTARD_PROFILE_GL
+        if (smutard::totalFaces)
+            std::cout << "Selected static faces " << smutard::selectedFaces << "/" << smutard::totalFaces << "\n";
+#endif
         if (testLanguage!="auto")
             std::cout << "verified " << testLanguage << " " << expectedRenderer << " loads " << loads
                       << " notice changes " << noticeChecks << "\n";

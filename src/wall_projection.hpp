@@ -42,9 +42,18 @@ struct Projection {
         const int down = this->down(quad->z);
         const int cx = w / 2 - 1;
         const int extent = down < 0 ? center - marginY : h - marginY - 1 - center;
-        // The two triangles store ABC and ACD. Start at D, the origin of UV.
-        const std::array<PlanePoint, 4> p{transform(quad[5]), transform(quad[2]),
-                                                   transform(quad[1]), transform(quad[0])};
+        // makeScene emits unit grid tiles ABC/ACD. Rotate the origin once,
+        // then add the two grid steps before rounding each corner to Q15.
+        using Wide = std::int64_t;
+        const Wide dx = Wide(quad->x) * units - x, dy = Wide(quad->y) * units - y;
+        const Wide side = dx * cosine + dy * sine, forward = dy * cosine - dx * sine;
+        const Wide c = Wide(units) * cosine, s = Wide(units) * sine;
+        if (forward + std::max(Wide(0), c) - std::min(Wide(0), s) < 32768)
+            return;
+        auto point = [](Wide u, Wide v) { return PlanePoint{int(u >> 15), int(v >> 15)}; };
+        // Start at D, the origin of UV.
+        const std::array<PlanePoint, 4> p{point(side+s, forward+c), point(side+s+c, forward+c-s),
+                                          point(side+c, forward-s), point(side, forward)};
         // Conservatively reject whole tiles outside the horizontal field.
         int far = 0, minSide = p[0].side, maxSide = p[0].side;
         for (auto v : p) {

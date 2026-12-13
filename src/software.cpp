@@ -1,5 +1,6 @@
 #include "render.hpp"
-#include "wall_projection.hpp"
+#include "static_geometry.hpp"
+#include "frame_stages.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -55,6 +56,7 @@ class Software final : public Backend {
 
 #endif
     void present() {
+        SMUTARD_STAGE(present);
 #ifndef _WIN32
         // On resize the previous backend owns this window until our first draw.
         // Only presentation uses SDL's accelerated path. Rasterization stays on CPU.
@@ -84,6 +86,7 @@ class Software final : public Backend {
             auto rect = gameViewport(width, height);
             if (SDL_RenderCopy(r, frame.get(), nullptr, &rect) < 0)
                 throw std::runtime_error(SDL_GetError());
+            SMUTARD_STAGE(sync);
             SDL_RenderPresent(r);
             return;
         }
@@ -96,20 +99,67 @@ class Software final : public Backend {
         if (SDL_BlitScaled(surface, nullptr, target, &rect) < 0 || SDL_UpdateWindowSurface(window) < 0)
             throw std::runtime_error(SDL_GetError());
 #ifdef _WIN32
+        SMUTARD_STAGE(sync);
         vsync = SDL_strcmp(SDL_GetCurrentVideoDriver(), "windows") == 0 && syncDesktop();
 #endif
     }
-    std::vector<int> overlayColumns;
-    int overlayWidth = 0;
+    // The overlay revision changes only when the HUD or menu is rebuilt.
+    // Store destination spans, so transparent areas cost nothing on reuse.
+    struct Run { int start, length; };
+    std::vector<Run> runs;
+    std::vector<std::uint32_t> scaled;
+    std::vector<int> sourceColumns;
+    const smutard::Texture *cachedOverlay = nullptr;
+    unsigned cachedRevision = 0;
+    void drawOverlay(const Scene &scene) {
+        const auto &layer = *scene.overlay;
+        const bool scale = layer.width != w || layer.height != h;
+        if (scene.overlay != cachedOverlay || scene.overlayRevision != cachedRevision) {
+            runs.clear();
+            if (scale) {
+                scaled.resize(w * h);
+                sourceColumns.resize(w);
+                for (int x = 0; x < w; ++x) sourceColumns[x] = x * layer.width / w;
+                for (int y = 0; y < h; ++y) {
+                    const auto *src = layer.pixels.data() + (y * layer.height / h) * layer.width;
+                    for (int x = 0; x < w; ++x)
+                        scaled[y*w+x] = src[sourceColumns[x]];
+                }
+            }
+            const auto &pixels = scale ? scaled : layer.pixels;
+            if (scene.opaqueOverlay) {
+                runs.push_back({0,w*h});
+            } else {
+                for (int i = 0; i < w*h;) {
+                    while (i < w*h && !(pixels[i] >> 24)) ++i;
+                    const int start = i;
+                    while (i < w*h && (pixels[i] >> 24)) ++i;
+                    if (i > start) runs.push_back({start,i-start});
+                }
+            }
+            cachedOverlay = scene.overlay;
+            cachedRevision = scene.overlayRevision;
+        }
+        const auto &pixels = scale ? scaled : layer.pixels;
+        for (auto run : runs)
+            std::copy_n(pixels.data()+run.start, run.length, color.data()+run.start);
+    }
     int marginX = 0, marginY = 0;
     using Camera = smutard::Projection;
     smutard::PlaneRows rows;
+    smutard::VisibleGeometry visible;
     void plane(const smutard::Lighting &light, const Material &m, const Vertex *quad, const Camera &camera,
                const std::array<float, 2> &scroll) {
         const int size = m.width, shift = size == 64 ? 6 : size == 128 ? 7 : 8;
         const int sx = int(std::lround(scroll[0] * size)), sy = int(std::lround(scroll[1] * size));
         camera.projectPlane(rows, light, m, quad, w, h, marginX, marginY,
             [&](int left, int right, int y, float inv, int level, int u, int v, int du, int dv, int extend) {
+            // Preserve ties with walls, but avoid breaking a batch for a culled tile.
+            if (!columns.empty()) flushWalls(light);
+            SMUTARD_STAGE(planes);
+#ifdef SMUTARD_PROFILE_GL
+            if (smutard::frameStages.active) smutard::frameStages.planePixels += (right - left + 1) * (extend ? 2 : 1);
+#endif
             // The fast inner loop advances two packed coordinates with one add.
             auto pack = [shift](int x, int y) {
                 return (std::uint32_t(x >> shift) << 16) | std::uint16_t(y >> shift);
@@ -121,6 +171,9 @@ class Software final : public Backend {
                 const int end = dest + w * extend;
                 const bool visible = inv > depth[dest];
                 const bool border = extend && inv > depth[end];
+#ifdef SMUTARD_COUNT_WRITES
+                smutard::frameStages.planeRejected += int(!visible) + int(extend && !border);
+#endif
                 if (!visible && !border)
                     continue;
                 const int tx = packed ? int(uv >> (32 - shift)) : u >> 16;
@@ -134,6 +187,9 @@ class Software final : public Backend {
                 // viewport extension exposed. Depth-test both independently.
                 const auto shaded = light.shade(pixel, index, level);
                 auto write = [&](int at) {
+#ifdef SMUTARD_COUNT_WRITES
+                    smutard::frameStages.recordWrite(depth[at]);
+#endif
                     color[at] = shaded;
                     depth[at] = inv;
                     if (!indices.empty())
@@ -143,6 +199,73 @@ class Software final : public Backend {
                 if (border) write(end);
             }
         });
+        SMUTARD_STAGE(geometry);
+    }
+
+    struct Cover { float inv; int first, last; };
+    struct Column {
+        const Material *material;
+        std::int64_t dv;
+        float inv;
+        int x, top, start, end, tx, sy, level;
+    };
+    std::vector<Cover> cover = std::vector<Cover>(w);
+    std::vector<Column> columns;
+
+    template<bool opaque>
+    void paintColumn(const smutard::Lighting &light, const Column &c, int start, int end, bool panel = false) {
+#ifdef SMUTARD_PROFILE_GL
+        if (smutard::frameStages.active) smutard::frameStages.wallPixels += end - start + 1;
+#endif
+        const auto &m = *c.material;
+        const int x = c.x, top = c.top, tx = c.tx, sy = c.sy, level = c.level;
+        const auto inv = c.inv;
+        const auto dv = c.dv;
+        const int mask = m.height - 1;
+        const bool powerOfTwo = opaque && !(m.height & mask);
+        for (int y = start; y <= end; ++y) {
+            const int dest = y * w + x;
+            if (inv <= depth[dest]) {
+#ifdef SMUTARD_COUNT_WRITES
+                ++smutard::frameStages.wallRejected;
+#endif
+                continue;
+            }
+            const int v = int((dv * (y - top) + 32768) >> 16) + sy;
+            if (panel && (v < 0 || v >= m.height)) continue;
+            const int ty = powerOfTwo ? (v & mask) : (panel ? v : (v + m.height) % m.height);
+            const int src = ty * m.width + tx;
+            const auto pixel = m.pixels[src];
+            if (!opaque && !(pixel >> 24))
+                continue;
+            const auto index = light.indexed ? m.indices[src] : 0;
+#ifdef SMUTARD_COUNT_WRITES
+            smutard::frameStages.recordWrite(depth[dest]);
+#endif
+            color[dest] = opaque && light.indexed ? light.lut[level * 256 + index]
+                                                   : light.shade(pixel, index, level);
+            if (!indices.empty())
+                indices[dest] = light.shadeIndices[level * 256 + index];
+            depth[dest] = inv;
+        }
+    }
+
+    // Only opaque static faces enter the queue. The nearest interval can
+    // hide parts of earlier faces too. Keep equal depths in submission order.
+    void flushWalls(const smutard::Lighting &light) {
+        if (columns.empty()) return;
+        SMUTARD_STAGE(walls);
+        for (const auto &c : columns) {
+            const auto &front = cover[c.x];
+            if (front.inv > c.inv && front.last >= c.start && front.first <= c.end) {
+                if (c.start < front.first) paintColumn<true>(light, c, c.start, front.first - 1);
+                if (c.end > front.last) paintColumn<true>(light, c, front.last + 1, c.end);
+            } else {
+                paintColumn<true>(light, c, c.start, c.end);
+            }
+        }
+        columns.clear();
+        SMUTARD_STAGE(geometry);
     }
 
     void wall(const smutard::Lighting &light, const Material &m, const Vertex *quad, const Camera &camera,
@@ -152,6 +275,14 @@ class Software final : public Backend {
         const bool panel = quad->horizontal < 0;
         const auto face = camera.projectWall(m,quad,w,marginX,scroll);
         if (!face) return;
+        bool batch = !panel && m.opaqueWall;
+#ifdef SMUTARD_PROFILE_GL
+        if (smutard::immediateWalls) batch = false;
+#endif
+        // Each face adds at most one screen width. Bound temporary storage
+        // even in long corridors. Earlier coverage remains valid after a flush.
+        if (!batch || columns.size() > size_t(w) * 7) flushWalls(light);
+        SMUTARD_STAGE(walls);
         const auto &[a,b,sx,sy,lastV,span,du,dz,dt,db] = *face;
         for (int x = std::max(marginX, a.x); x <= std::min(w - marginX - 1, b.x); ++x) {
             const int j = x - a.x;
@@ -171,24 +302,18 @@ class Software final : public Backend {
                 : (float(units) / a.z * (span - j) + float(units) / b.z * j) / span;
             const Wide dv = Wide(lastV) * 65536 / (bottom - top);
             const int end = std::min(h - marginY - 1, bottom);
-            for (int y = std::max(marginY, top); y <= end; ++y) {
-                const int dest = y * w + x;
-                if (inv <= depth[dest])
-                    continue;
-                const int v = int((dv * (y - top) + 32768) >> 16) + sy;
-                if (panel && (v < 0 || v >= m.height)) continue;
-                const int ty = panel ? v : (v + m.height) % m.height;
-                const int src = ty * m.width + tx;
-                const auto pixel = m.pixels[src];
-                if (!(pixel >> 24))
-                    continue;
-                const auto index = light.indexed ? m.indices[src] : 0;
-                color[dest] = light.shade(pixel, index, level);
-                if (!indices.empty())
-                    indices[dest] = light.shadeIndices[level * 256 + index];
-                depth[dest] = inv;
+            const int start = std::max(marginY, top);
+            const Column c{&m, dv, inv, x, top, start, end, tx, sy, level};
+            if (!batch) {
+                paintColumn<false>(light, c, start, end, panel);
+                continue;
             }
+            auto &front = cover[x];
+            if (inv > front.inv) front = {inv, start, end};
+            else if (inv < front.inv && front.first <= start && front.last >= end) continue;
+            columns.push_back(c);
         }
+        SMUTARD_STAGE(geometry);
     }
 
     void triangle(const smutard::Lighting &light, const Vertex &surface, const Material &m, const Screen &a,
@@ -196,6 +321,8 @@ class Software final : public Backend {
         float area = edge(a, b, c.x, c.y);
         if (std::abs(area) < 0.001f)
             return;
+        flushWalls(light);
+        SMUTARD_STAGE(triangles);
         int left = int(std::clamp(std::floor(std::min({a.x, b.x, c.x})), float(marginX), float(w - marginX)));
         int right = int(std::clamp(std::ceil(std::max({a.x, b.x, c.x})), float(marginX), float(w - marginX)));
         int top = int(std::clamp(std::floor(std::min({a.y, b.y, c.y})), float(marginY), float(h - marginY)));
@@ -228,6 +355,7 @@ class Software final : public Backend {
                 depth[index] = inv;
             }
         }
+        SMUTARD_STAGE(geometry);
     }
 
     // Integer sprite bounds also ensure a blended pixel is drawn only once
@@ -288,7 +416,7 @@ class Software final : public Backend {
     }
     ~Software() override { SDL_FreeSurface(surface); }
     int height() const override { return h; }
-    void draw(const Scene &scene, const View &view, const std::string &capture) override {
+    void drawWorld(const Scene &scene, const View &view) {
         int center = h / 2 + scene.horizonOffset(view.horizon);
         marginX = int((1.f - scene.scale) * w / 4);
         marginY = int((1.f - scene.scale) * h / 2);
@@ -302,54 +430,63 @@ class Software final : public Backend {
             indices.assign(w * h, 0);
         else
             indices.clear();
+        SMUTARD_STAGE(geometry);
         const auto camera = Camera::from(scene,view,w,h);
+        visible.project(camera, w);
+        std::fill(cover.begin(), cover.end(), Cover{});
         const auto limit = scene.billboards.empty() ? scene.materials.size() : scene.spriteStart;
         for (size_t id = 0; id < limit; ++id) {
             const auto &m = scene.materials[id];
+            if (m.triangles.empty()) continue;
             const auto offset = m.scroll(scene.floors->surfaceFrame, !scene.lighting->indexed);
-            for (size_t i = 0; i < m.triangles.size(); i += 3) {
-                if (m.triangles[i].horizontal > 0 && i + 5 < m.triangles.size() && m.width == m.height &&
-                    (m.width == 64 || m.width == 128 || m.width == 256)) {
-                    plane(*scene.lighting, m, &m.triangles[i], camera, offset);
-                    i += 3;
-                    continue;
+            for (auto range : visible.select(scene, id, m.triangles.size(), smutard::VisibleGeometry::List::Vertices)) {
+                for (size_t i = range.first; i < range.end; i += 3) {
+                    if (m.triangles[i].horizontal > 0 && i + 5 < m.triangles.size() && m.width == m.height &&
+                        (m.width == 64 || m.width == 128 || m.width == 256)) {
+                        plane(*scene.lighting, m, &m.triangles[i], camera, offset);
+                        i += 3;
+                        continue;
+                    }
+                    if (i + 5 < m.triangles.size() && (m.triangles[i].horizontal < 0 ||
+                        (id < scene.dynamicStart && !m.triangles[i].horizontal &&
+                         m.triangles[i].u == 1 && m.triangles[i + 1].u == 0))) {
+                        wall(*scene.lighting, m, &m.triangles[i], camera, offset);
+                        i += 3;
+                        continue;
+                    }
+                    Point p[3], clipped[4];
+                    for (int j = 0; j < 3; ++j) {
+                        auto v = m.triangles[i + j];
+                        float x = v.x - view.x, y = v.y - view.y;
+                        p[j] = {sn * x - cs * y, v.z - view.z, cs * x + sn * y, v.u + offset[0], v.v + offset[1]};
+                    }
+                    int count = 0;
+                    for (int j = 0; j < 3; ++j) {
+                        auto a = p[(j + 2) % 3], b = p[j];
+                        if ((a.depth >= nearPlane) != (b.depth >= nearPlane))
+                            clipped[count++] = intersect(a, b);
+                        if (b.depth >= nearPlane)
+                            clipped[count++] = b;
+                    }
+                    Screen screen[4];
+                    for (int j = 0; j < count; ++j) {
+                        auto v = clipped[j];
+                        float inv = 1 / v.depth;
+                        screen[j] = {w * 0.5f + w * 0.4f * scene.scale * v.side * inv,
+                                     center - w * 0.4f * scene.scale * v.up * inv, inv, v.u * inv, v.v * inv};
+                    }
+                    for (int j = 2; j < count; ++j)
+                        triangle(*scene.lighting, m.triangles[i], m, screen[0], screen[j - 1],
+                                 screen[j]);
                 }
-                if (i + 5 < m.triangles.size() && (m.triangles[i].horizontal < 0 ||
-                    (id < scene.dynamicStart && !m.triangles[i].horizontal &&
-                     m.triangles[i].u == 1 && m.triangles[i + 1].u == 0))) {
-                    wall(*scene.lighting, m, &m.triangles[i], camera, offset);
-                    i += 3;
-                    continue;
-                }
-                Point p[3], clipped[4];
-                for (int j = 0; j < 3; ++j) {
-                    auto v = m.triangles[i + j];
-                    float x = v.x - view.x, y = v.y - view.y;
-                    p[j] = {sn * x - cs * y, v.z - view.z, cs * x + sn * y, v.u + offset[0], v.v + offset[1]};
-                }
-                int count = 0;
-                for (int j = 0; j < 3; ++j) {
-                    auto a = p[(j + 2) % 3], b = p[j];
-                    if ((a.depth >= nearPlane) != (b.depth >= nearPlane))
-                        clipped[count++] = intersect(a, b);
-                    if (b.depth >= nearPlane)
-                        clipped[count++] = b;
-                }
-                Screen screen[4];
-                for (int j = 0; j < count; ++j) {
-                    auto v = clipped[j];
-                    float inv = 1 / v.depth;
-                    screen[j] = {w * 0.5f + w * 0.4f * scene.scale * v.side * inv,
-                                 center - w * 0.4f * scene.scale * v.up * inv, inv, v.u * inv, v.v * inv};
-                }
-                for (int j = 2; j < count; ++j)
-                    triangle(*scene.lighting, m.triangles[i], m, screen[0], screen[j - 1],
-                             screen[j]);
             }
         }
+        flushWalls(*scene.lighting);
+        SMUTARD_STAGE(sprites);
         if (!scene.billboards.empty())
             spriteDepth.assign((scene.lighting->indexed?(w+1)/2:w)*((h+1)/2),0.f);
         for (const auto &b : scene.billboards) billboard(scene,b);
+        SMUTARD_STAGE(overlay);
         if (!scene.hand.pixels.empty()) {
             const auto &r = scene.handRect;
             for (int y = 0; y < r.h; ++y)
@@ -358,30 +495,11 @@ class Software final : public Backend {
                     if (pixel >> 24) color[(r.y+y)*w+r.x+x] = pixel;
                 }
         }
-        if (scene.overlay) {
-            const auto &layer = *scene.overlay;
-            // The HUD usually matches the viewport. For scaled menus and
-            // other resolutions preserve nearest-neighbour integer sampling.
-            if (layer.width != w && layer.width != overlayWidth) {
-                overlayColumns.resize(w);
-                for (int x = 0; x < w; ++x)
-                    overlayColumns[x] = x * layer.width / w;
-                overlayWidth = layer.width;
-            }
-            for (int y = 0; y < h; ++y) {
-                const auto *src = layer.pixels.data() + (y * layer.height / h) * layer.width;
-                auto *dst = color.data() + y * w;
-                if (layer.width == w) {
-                    for (int x = 0; x < w; ++x)
-                        if (src[x] >> 24) dst[x] = src[x];
-                } else {
-                    for (int x = 0; x < w; ++x) {
-                        const auto pixel = src[overlayColumns[x]];
-                        if (pixel >> 24) dst[x] = pixel;
-                    }
-                }
-            }
-        }
+    }
+    void draw(const Scene &scene, const View &view, const std::string &capture) override {
+        if (!scene.opaqueOverlay) drawWorld(scene, view);
+        SMUTARD_STAGE(overlay);
+        if (scene.overlay) drawOverlay(scene);
         if (scene.sight) {
             const auto rect = scene.sightRect(w,h);
             for (int y = 0; y < rect.h; ++y)
@@ -399,7 +517,16 @@ class Software final : public Backend {
                         color[y * w + x] = 0xffc60000u;
             }
         }
-        present();
+        if (scene.fps && scene.fps->width + 4 <= w && scene.fps->height + 4 <= h) {
+            const auto &fps = *scene.fps;
+            for (int y = 0; y < fps.height; ++y)
+                std::copy_n(fps.pixels.data() + y * fps.width, fps.width,
+                            color.data() + (y + 4) * w + w - fps.width - 4);
+        }
+#ifdef SMUTARD_PROFILE_GL
+        if (!SDL_getenv("SMUTARD_RASTER_ONLY"))
+#endif
+            present();
         if ((!capture.empty() || captureRGB) && saveCapture(surface, capture, captureRGB) < 0)
             throw std::runtime_error(SDL_GetError());
     }
